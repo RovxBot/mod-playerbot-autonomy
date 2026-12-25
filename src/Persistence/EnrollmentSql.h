@@ -23,12 +23,7 @@ SELECT p.* FROM (SELECT 1) sentinel LEFT JOIN (
         e.account_id, COALESCE(e.state, 'ABSENT') state,
         COALESCE(e.revision, CAST(0 AS UNSIGNED)) revision,
         e.guild_id_at_enrollment enrolled_guild,
-        c.deleteDate,
-        CASE WHEN gg.guildid IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM playerbot_autonomy_guild m
-          WHERE m.guild_id = g.guildid OR
-            (m.guild_id IS NULL AND m.name = CONVERT(gg.name USING utf8mb4) COLLATE utf8mb4_unicode_ci)
-        ) THEN gg.leaderguid ELSE NULL END unmanaged_leader
+        c.deleteDate, gg.leaderguid unmanaged_leader
  FROM (
   SELECT guid FROM (
    (SELECT guid FROM characters WHERE guid > ? ORDER BY guid LIMIT ?)
@@ -40,6 +35,11 @@ SELECT p.* FROM (SELECT 1) sentinel LEFT JOIN (
  LEFT JOIN characters c ON c.guid = ids.guid
  LEFT JOIN guild_member g ON g.guid = ids.guid
  LEFT JOIN guild gg ON gg.guildid = g.guildid
+  AND NOT EXISTS (
+   SELECT 1 FROM playerbot_autonomy_guild m
+   WHERE m.guild_id = gg.guildid OR
+     (m.guild_id IS NULL AND m.name = CONVERT(gg.name USING utf8mb4) COLLATE utf8mb4_unicode_ci)
+  )
  LEFT JOIN playerbot_autonomy_enrollment e ON e.character_guid = ids.guid
 ) p ON TRUE ORDER BY p.guid
 )SQL";
