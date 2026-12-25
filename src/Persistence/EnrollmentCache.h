@@ -22,6 +22,7 @@ struct EnrollmentRecord
     EnrollmentState State = EnrollmentState::Unknown;
     bool IdentityValid = false;
     bool AccountIsRandomBot = false;
+    bool PlayerManagedGuild = false;
 };
 
 // The controller writes on the world thread. Map threads only copy records.
@@ -177,6 +178,23 @@ public:
             record.State == EnrollmentState::Pending || record.State == EnrollmentState::Persistent)
             return true;
         return record.AccountIsRandomBot && record.Guild;
+    }
+
+    // Manual service is separate from the destructive background policy.
+    bool ShouldBlockPlayerGuildMaintenance(std::uint32_t guid) const
+    {
+        if (!Enabled())
+            return false;
+        if (!Ready())
+            return true;
+        std::shared_lock<std::shared_mutex> lock(_mutex);
+        auto const found = _records.find(guid);
+        if (Reserved() == guid || _operationLeases.count(guid) || found == _records.end())
+            return true;
+        auto const& r = found->second;
+        return !r.IdentityValid || !r.AccountIsRandomBot || !r.Guild || !r.PlayerManagedGuild ||
+               (r.State != EnrollmentState::Absent && r.State != EnrollmentState::Retired) ||
+               !ValidEnrollmentRevision(r.State, r.Revision);
     }
 
     // Bulk deletion is rare and world-thread-only. Never put this scan on bot ticks.

@@ -48,6 +48,8 @@ class EnrollmentMySQLTests(unittest.TestCase):
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS guild_member (guid INT UNSIGNED PRIMARY KEY, guildid INT UNSIGNED) ENGINE=InnoDB"
             )
+            cur.execute("CREATE TABLE IF NOT EXISTS guild (guildid INT UNSIGNED PRIMARY KEY, "
+                        "leaderguid INT UNSIGNED, name VARCHAR(24)) ENGINE=InnoDB")
             cur.execute("DROP TABLE IF EXISTS group_member")
             cur.execute("CREATE TABLE group_member (memberGuid INT UNSIGNED PRIMARY KEY, "
                         "guid INT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB")
@@ -85,7 +87,10 @@ class EnrollmentMySQLTests(unittest.TestCase):
                 "playerbot_autonomy_enrollment_audit",
                 "playerbot_autonomy_transition_receipt",
                 "playerbot_autonomy_enrollment",
+                "playerbot_autonomy_guild_audit",
+                "playerbot_autonomy_guild",
                 "guild_member",
+                "guild",
                 "group_member",
                 "characters",
             ):
@@ -178,6 +183,22 @@ class EnrollmentMySQLTests(unittest.TestCase):
             self.assertEqual(cur.fetchone(), (1,))
             self.execute(cur, "Page", (99, 128, 99, 128, 128))
             self.assertIsNone(cur.fetchone()[0])
+
+    def test_unmanaged_guild_candidate_requires_absent_ownership(self):
+        with self.connection.cursor() as cur:
+            cur.execute("INSERT INTO guild VALUES(7, 2, 'Player Guild')")
+            cur.execute("INSERT INTO guild_member VALUES(1, 7)")
+            self.execute(cur, "Page", (0, 128, 0, 128, 128))
+            self.assertEqual(cur.fetchone()[8], 2)
+            cur.execute("INSERT INTO playerbot_autonomy_guild "
+                        "(slot,founder_guid,account_id,faction,stage_revision,stage_request,name,guild_id,phase,reason) "
+                        "VALUES(1,2,100,0,1,%s,'player guild',NULL,'CREATING','fixture')",
+                        (str(uuid.uuid4()),))
+            self.execute(cur, "Page", (0, 128, 0, 128, 128))
+            self.assertIsNone(cur.fetchone()[8])
+            cur.execute("UPDATE playerbot_autonomy_guild SET name='Other Name',guild_id=7,phase='MANAGED'")
+            self.execute(cur, "Page", (0, 128, 0, 128, 128))
+            self.assertIsNone(cur.fetchone()[8])
 
     def test_pending_restart_confirm_transfer_disband(self):
         self.transition("STAGE", "ABSENT", 0)
