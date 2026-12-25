@@ -88,6 +88,16 @@ void TestEnrollment(EnrollmentStore& store)
     assert(fields[5].Get<uint64>() == 0);
     assert(fields[2].GetType() == DatabaseFieldTypes::Int32 && fields[2].IsNull());
     assert(fields[6].GetType() == DatabaseFieldTypes::Int32 && fields[6].IsNull());
+    assert(fields[8].GetType() == DatabaseFieldTypes::Int32 && fields[8].IsNull());
+
+    // Keep the guild leader column native INT through the prepared protocol.
+    store.Raw("INSERT INTO guild VALUES(7,2,'Player Guild')");
+    store.Raw("INSERT INTO guild_member VALUES(187,7)");
+    page = Await(store.LoadPage(186, 1));
+    fields = page->Fetch();
+    assert(fields[8].GetType() == DatabaseFieldTypes::Int32 && fields[8].Get<uint32>() == 2);
+    store.Raw("DELETE FROM guild_member WHERE guid=187");
+    store.Raw("DELETE FROM guild WHERE guildid=7");
 
     FakePlayer.Guid = 187;
     FakePlayer.Online = false;

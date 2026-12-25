@@ -39,6 +39,41 @@ int main()
     assert(!cache.ShouldBlock(1));  // known human guilds are outside autonomy maintenance
     assert(!cache.ShouldBlockLegacyGuildAssignment(1));
     record.AccountIsRandomBot = true;
+    cache.Put(record);
+    assert(cache.ShouldBlock(1) && cache.ShouldBlockPlayerGuildMaintenance(1));  // unverified guild
+    record.PlayerManagedGuild = true;
+    cache.Put(record);
+    assert(cache.ShouldBlock(1) && !cache.ShouldBlockPlayerGuildMaintenance(1));
+    record.State = EnrollmentState::Retired;
+    record.Revision = 2;
+    cache.Put(record);
+    assert(cache.ShouldBlock(1) && !cache.ShouldBlockPlayerGuildMaintenance(1));
+    record.Revision = 0;
+    cache.Put(record);
+    assert(cache.ShouldBlockPlayerGuildMaintenance(1));  // invalid durable revision
+    record.State = EnrollmentState::Unknown;
+    cache.Put(record);
+    assert(cache.ShouldBlockPlayerGuildMaintenance(1));
+    record.State = EnrollmentState::Pending;
+    record.Revision = 1;
+    cache.Put(record);
+    assert(cache.ShouldBlockPlayerGuildMaintenance(1));
+    record.State = EnrollmentState::Persistent;
+    cache.Put(record);
+    assert(cache.AcquireOperation(5, {1}));
+    assert(cache.ShouldBlockPlayerGuildMaintenance(1));
+    cache.ReleaseOperation(5);
+    record.State = EnrollmentState::Absent;
+    record.Revision = 0;
+    cache.Put(record);
+    assert(cache.Reserve(1) && cache.ShouldBlockPlayerGuildMaintenance(1));
+    cache.Release(1);
+    cache.SetReady(false);
+    assert(cache.ShouldBlockPlayerGuildMaintenance(1));
+    cache.SetReady(true);
+    cache.Invalidate(1);
+    assert(cache.ShouldBlockPlayerGuildMaintenance(1));
+    record.PlayerManagedGuild = false;
     record.Guild = 0;
     cache.Put(record);
     auto const oldSnapshot = cache.Version();

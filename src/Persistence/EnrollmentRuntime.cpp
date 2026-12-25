@@ -6,6 +6,8 @@
 #include <sstream>
 
 #include "CharacterCache.h"
+#include "Guild.h"
+#include "GuildMgr.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -54,6 +56,10 @@ bool MaintenanceProvider(uint32 guid, Playerbots::RoutineMaintenance::Action act
         return cache.ShouldBlockLegacyGuildAssignment(guid);
     if (action == Playerbots::RoutineMaintenance::Action::AccountDeletion)
         return cache.MayContainProtected();
+#ifdef PLAYERBOTS_ROUTINE_MAINTENANCE_PLAYER_GUILD
+    if (action == Playerbots::RoutineMaintenance::Action::PlayerGuildMaintenance)
+        return cache.ShouldBlockPlayerGuildMaintenance(guid);
+#endif
     return cache.ShouldBlock(guid);
 }
 #endif
@@ -328,6 +334,16 @@ void EnrollmentRuntime::LoadPage(uint32 refresh)
                                    sCharacterCache->GetCharacterGuildIdByGuid(guid) == record.Guild;
 #ifdef AUTONOMY_HAS_MAINTENANCE_V1
             record.IdentityValid = record.IdentityValid && sRandomPlayerbotMgr.DedicatedAccountSnapshotReady();
+            if (record.IdentityValid && record.Guild && record.AccountIsRandomBot && !fields[8].IsNull())
+            {
+                auto* guild = sGuildMgr->GetGuildById(record.Guild);
+                auto const leader = ObjectGuid::Create<HighGuid::Player>(fields[8].Get<uint32>());
+                auto const account = sCharacterCache->GetCharacterAccountIdByGuid(leader);
+                record.PlayerManagedGuild = guild && guild->GetLeaderGUID().GetCounter() == leader.GetCounter() &&
+                                            guild->GetMember(leader) && guild->GetMember(guid) && account &&
+                                            !sRandomPlayerbotMgr.IsDedicatedRandomAccount(account) &&
+                                            !sPlayerbotAIConfig.IsInRandomAccountList(account);
+            }
 #endif
             if (orphaned)
             {

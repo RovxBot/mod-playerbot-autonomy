@@ -15,6 +15,7 @@
 #endif
 
 #include "CoreFakes.h"
+#include "GuildFakes.h"
 // Compile and exercise the production command handler, including its access gate.
 #include "../src/AutonomyModule.cpp"
 
@@ -52,6 +53,7 @@ std::unordered_map<std::string, std::vector<Field>> receipts;
 bool openWorks = true;
 bool schemaWorks = true;
 bool pageWorks = true;
+uint32 unmanagedLeader = 0;
 bool commitWorks = true;
 unsigned commitAttempts = 0;
 PreparedQueryResult Result(std::vector<Field> row)
@@ -348,11 +350,12 @@ QueryCallback EnrollmentStore::LoadPage(uint32 cursor, uint32)
     if (!pageWorks)
         return QueryCallback(nullptr);
     if (cursor >= durable.Guid)
-        return QueryCallback(Result(std::vector<Field>(8)));
+        return QueryCallback(Result(std::vector<Field>(9)));
     return QueryCallback(
         Result({Field(uint64(durable.Guid)), Field(uint64(durable.Account)), Field(uint64(FakePlayer.Guild)),
                 durable.Revision ? Field(uint64(durable.Account)) : Field(), Field(StateName(durable.State)),
-                Field(durable.Revision), Field(uint64(0)), Field()}));
+                Field(durable.Revision), Field(uint64(0)), Field(),
+                unmanagedLeader ? Field(uint64(unmanagedLeader)) : Field()}));
 }
 QueryCallback EnrollmentStore::FindReceipt(std::string const& id)
 {
@@ -422,6 +425,31 @@ int main()
     assert(Maintenance::ShouldBlockRoutineMaintenance(9999, Maintenance::Action::Randomize));
     assert(Maintenance::ShouldBlockRoutineMaintenance(42, Maintenance::Action::LegacyGuildAssignment));
     assert(!Maintenance::ShouldBlockRoutineMaintenance(0, Maintenance::Action::AccountDeletion));
+#ifdef PLAYERBOTS_ROUTINE_MAINTENANCE_PLAYER_GUILD
+    FakePlayer.Guild = 11;
+    auto guild = std::make_unique<Guild>();
+    guild->Id = 11;
+    guild->Leader = 70;
+    guild->Members.emplace(70, Guild::Member{});
+    guild->Members.emplace(42, Guild::Member{});
+    FakeGuildMgr.AddGuild(guild.release());
+    FakeCharacterCache.Entries[70].AccountId = 99;
+    unmanagedLeader = 70;
+    Reload();
+    assert(Maintenance::ShouldBlockRoutineMaintenance(42, Maintenance::Action::Refresh));
+    assert(!Maintenance::ShouldBlockRoutineMaintenance(42, Maintenance::Action::PlayerGuildMaintenance));
+    sPlayerbotAIConfig.Accounts.insert(99);
+    Reload();
+    assert(Maintenance::ShouldBlockRoutineMaintenance(42, Maintenance::Action::PlayerGuildMaintenance));
+    sPlayerbotAIConfig.Accounts.erase(99);
+    unmanagedLeader = 0;  // SQL found a managed or unresolved guild intent.
+    Reload();
+    assert(Maintenance::ShouldBlockRoutineMaintenance(42, Maintenance::Action::PlayerGuildMaintenance));
+    FakePlayer.Guild = 0;
+    FakeGuildMgr.Guilds.clear();
+    FakeCharacterCache.Entries.erase(70);
+    Reload();
+#endif
     TestDiagnosis();
     for (auto const invalid : {EnrollmentRecord{42, 7, 0, 576461298018222128ULL, EnrollmentState::Absent},
                                EnrollmentRecord{42, 7, 0, 0, EnrollmentState::Pending},

@@ -293,3 +293,17 @@ loot, crafting, auction, guild-bank, RDF and dungeon-clear behaviour. Verify act
 DB-outage/shutdown recovery and measure pmon/CPU/map ticks/memory/DB load at scale.
 The owner will coordinate that build and pilot separately. Do not close #5/#17
 or enable production on the strength of standalone/source tests alone.
+
+## Explicit player-guild maintenance
+
+The optional playerbots `PlayerGuildMaintenance` action is a separate veto from background `Refresh`.
+Only a real player in the same current party/raid and guild can request this exception. The world-thread
+snapshot must confirm valid Absent/Retired enrollment, a non-bot guild leader and no autonomy guild
+ownership record (including an unresolved founding intent with the guild name). Unknown, Pending and
+Persistent records, active reservations/operations and unverified guilds remain protected. The command
+uses the existing `AltMaintenance*` switches for the permitted service; ordinary refresh, rerolls,
+population and director eligibility do not change. Older playerbots headers lack this optional action
+and retain the original fail-closed policy. No guild name or ID is hard-coded by this exception.
+The existing guild registry migration (`2026_11_18_00_playerbot_autonomy_guild.sql`) must be present.
+Guild identity uses the existing bounded snapshot and point-refresh cadence; a newly changed guild can
+remain blocked until reconciliation succeeds. No synchronous DB query is introduced on an AI tick.
