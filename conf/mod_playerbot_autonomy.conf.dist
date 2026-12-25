@@ -74,6 +74,9 @@ PlayerbotAutonomy.Operations.AssembleGroups = 0
 # Optional companion v2 provider; also needs DungeonClear.Autonomy.Enable=1.
 # Ragefire Chasm normal only. Eligible/co-located group; NO travel/entry.
 PlayerbotAutonomy.Operations.TrustedDungeon = 0
+# Opt-in exit of a confirmed owned dungeon party after exact executor stop.
+# Keep enabled while draining operations; never teleports into an instance.
+PlayerbotAutonomy.Operations.AutoExit = 0
 # Explicit profile opt-in: 0 disabled, 1 RFC profile v1 (map 389 normal).
 # Required for real assembly. Unknown profiles are refused. No free progression.
 PlayerbotAutonomy.Operations.PilotProfile = 0

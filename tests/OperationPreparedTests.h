@@ -17,6 +17,9 @@ struct RuntimeGroupFake final : GroupPort
     unsigned Creates = 0, Adds = 0, Disbands = 0, FailAdd = 0;
     bool Ungrouped = true;
     bool Colocated = false;
+    unsigned ExitCalls = 0;
+    bool ExitReady = false;
+    unsigned const* ExecutorStops = nullptr;
     ModuleDatabasePool* Database = nullptr;
     bool DelayCreationSQL = false, DelayDeletionSQL = false;
     std::vector<std::string> QueuedCoreSQL;
@@ -50,6 +53,17 @@ struct RuntimeGroupFake final : GroupPort
         Group.Members.push_back(m.Guid);
         CoreWrite("INSERT INTO group_member(memberGuid,guid) VALUES("+std::to_string(m.Guid)+",991)", DelayCreationSQL);
         return true;
+    }
+    std::string PrepareDungeonExit(Operation const& op, uint32 map, uint32 instance) override
+    {
+        ++ExitCalls;
+        assert(ExecutorStops && *ExecutorStops == 1 && op.GroupConfirmed &&
+               op.State == OperationState::Closing && op.Group == Group.Id && map == 389 && instance == 88);
+        if (!ExitReady)
+            return "injected_waiting_exit_ack";
+        Group.Map = Group.Instance = 0;
+        Group.SafeToDisband = true;
+        return "";
     }
     bool Disband(uint32) override
     {
@@ -487,6 +501,7 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
 
         // Both actual modules' production controllers and real SQL interact;
         // their engine ports inject group/instance/run evidence explicitly.
+        for (bool timeout : {false, true})
         {
             RuntimeDungeonFake dungeon;
             DcAutonomy::Controller provider(dungeon);
@@ -495,6 +510,9 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             RuntimeGroupFake colocated; colocated.Colocated = true; colocated.Database = &store;
             OperationRuntime combined(ReadOperationClock, &colocated);
             auto combinedSettings = realSettings; combinedSettings.Enabled = true;
+            combinedSettings.AutoExit = true;
+            combinedSettings.RunSeconds = combinedSettings.ProgressSeconds = 60;
+            colocated.ExecutorStops = &dungeon.Stops;
             combined.Configure(combinedSettings); combined.Start("disposable");
             assert(combined.Diagnose(24).find("outside_pilot_guild") != std::string::npos);
             auto combinedTick = [&]
@@ -510,15 +528,35 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             auto exactPermit = dungeon.Started;
             assert(provider.Start(exactPermit).state == DcAutonomy::State::NotStarted && dungeon.Starts == 1);
             colocated.Group.SafeToDisband = false;
-            dungeon.State = DcAutonomy::State::Completed;
+            if (timeout)
+            {
+                // Advance only the runtime clock, then independently tick
+                // the provider. It must stop even before a scheduler/SQL
+                // transition to CLOSING has been confirmed.
+                OperationClock += combinedSettings.RunSeconds;
+                combinedTick();
+                provider.Tick();
+                assert(dungeon.Stops == 1);
+            }
+            else
+                dungeon.State = DcAutonomy::State::Completed;
             for (unsigned n = 0; n < 20; ++n) combinedTick();
             assert(combined.Operations().size() == 1 &&
                    combined.Operations().begin()->second.State == OperationState::Closing &&
-                   combined.Operations().begin()->second.Succeeded && dungeon.Stops == 1 && !colocated.Disbands);
+                   combined.Operations().begin()->second.Succeeded == !timeout &&
+                   dungeon.Stops == 1 && !colocated.Disbands && colocated.ExitCalls > 0);
+            if (timeout)
+                assert(combined.Operations().begin()->second.Reason == "dungeon_hard_run_timeout");
             assert(Runtime().Cache().OperationOwner(exactPermit.leader) == exactPermit.operation);
-            // Fake authoritative normal exit, not a teleport/action by autonomy.
-            colocated.Group.SafeToDisband = true; colocated.Group.Map = colocated.Group.Instance = 0;
+            // Fake authoritative exit acknowledgement, not an actual teleport.
+            // A live core group's SQL deletion still fences all lease releases.
+            colocated.ExitReady = true;
+            colocated.DelayDeletionSQL = true;
             combinedSettings.Enabled = false; combined.Configure(combinedSettings);
+            for (unsigned n = 0; n < 30 && !colocated.Disbands; ++n) combinedTick();
+            assert(colocated.Disbands == 1 && !combined.Operations().empty());
+            assert(Scalar(store, "SELECT COUNT(*) FROM playerbot_autonomy_operation_lease") == 5);
+            colocated.FlushCoreWrites(); colocated.DelayDeletionSQL = false;
             for (unsigned n = 0; n < 60 && !combined.Operations().empty(); ++n) combinedTick();
             assert(combined.Operations().empty() && colocated.Disbands == 1 && dungeon.Stops == 1);
             assert(Scalar(store, "SELECT COUNT(*) FROM playerbot_autonomy_operation_lease") == 0);

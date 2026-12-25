@@ -210,6 +210,110 @@ int main()
         assert(!port.Add(changed, changed.Members[1]) && AddCalls == adds);
         assert(RealGroupExecutor(port).Cleanup(changed).Clean);
     }
+    // Closing a real run: no mutation before exact SQL confirmation or
+    // when a member/instance/binding/exit is unsafe. Transfer acceptance is
+    // not arrival; only ordinary group leave clears exact temporary binds.
+    auto run = Setup();
+    run.Group = RealGroupExecutor(port).Assemble(run, true).Group;
+    assert(run.Group);
+    for (auto& item : Players)
+    {
+        auto& p = item.second;
+        p.MapId = 389; p.InstanceId = 88; p.Location.Dungeon = true; p.Bound = true;
+        p.Combat = true;
+    }
+    run.State = OperationState::Closing;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_intent_not_confirmed");
+    run.GroupConfirmed = true;
+    auto calls = TeleportCalls;
+    auto& last = Players.at(5);
+    last.Human = true;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_member_missing_or_control_changed");
+    last.Human = false;
+    last.InstanceId = 99;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_member_wrong_instance");
+    last.InstanceId = 88;
+    last.PermanentBind = true;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_foreign_or_permanent_binding");
+    last.PermanentBind = false;
+    last.ExtendedBind = true;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_foreign_or_permanent_binding");
+    last.ExtendedBind = false;
+    last.BoundInstance = 99;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_foreign_or_permanent_binding");
+    last.BoundInstance = 88;
+    last.BoundDifficulty = DUNGEON_DIFFICULTY_HEROIC;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_foreign_or_permanent_binding");
+    last.BoundDifficulty = DUNGEON_DIFFICULTY_NORMAL;
+    Objects.PortalPresent = false;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_no_valid_outdoor_portal");
+    Objects.PortalPresent = true;
+    Objects.Portal.target_mapId = 389;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_no_valid_outdoor_portal");
+    Objects.Portal.target_mapId = 1;
+    assert(TeleportCalls == calls);
+    Players.at(1).AcceptTeleport = false;
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_teleport_rejected");
+    Players.at(1).AcceptTeleport = true;
+    ++calls;
+    auto disbands = DisbandCalls;
+    // Dead member remains dead: no custom resurrection or corpse teleport.
+    last.Alive = false;
+    for (uint32 guid = 1; guid <= 4; ++guid)
+    {
+        assert(port.PrepareDungeonExit(run, 389, 88) == "exit_teleport_requested");
+        assert(TeleportCalls == ++calls && Players.at(guid).Teleport);
+        assert(port.PrepareDungeonExit(run, 389, 88) == "exit_waiting_teleport_ack_or_world");
+        assert(TeleportCalls == calls && !RealGroupExecutor(port).Cleanup(run).Clean && DisbandCalls == disbands);
+        auto& p = Players.at(guid);
+        p.Teleport = p.Location.Dungeon = p.Combat = false;
+        p.MapId = 1; p.InstanceId = 0;
+    }
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_waiting_natural_death_or_combat_recovery");
+    assert(!last.Alive && TeleportCalls == calls && !RealGroupExecutor(port).Cleanup(run).Clean);
+    last.Alive = true; // Ordinary death recovery is simulated by the fixture.
+    assert(port.PrepareDungeonExit(run, 389, 88) == "exit_teleport_requested");
+    last.Teleport = last.Location.Dungeon = last.Combat = false;
+    last.MapId = 1; last.InstanceId = 0;
+    assert(port.PrepareDungeonExit(run, 389, 88).empty());
+    assert(port.Inspect(run.Group).SafeToDisband);
+    // Revalidate bindings at the destructive boundary, not just exit.
+    last.PermanentBind = true;
+    assert(!RealGroupExecutor(port).Cleanup(run).Clean && DisbandCalls == disbands);
+    last.PermanentBind = false;
+    assert(RealGroupExecutor(port).Cleanup(run).Clean && DisbandCalls == disbands + 1);
+    for (auto const& item : Players)
+        assert(!item.second.Bound);
+    assert(RealGroupExecutor(port).Cleanup(run).Clean && DisbandCalls == disbands + 1);
+    // Repeated rejection is bounded; it cannot starve the remaining members.
+    auto retry = Setup();
+    retry.Group = RealGroupExecutor(port).Assemble(retry, true).Group;
+    retry.State = OperationState::Closing;
+    retry.GroupConfirmed = true;
+    for (auto& item : Players)
+    {
+        auto& p = item.second;
+        p.MapId = 389; p.InstanceId = 88; p.Location.Dungeon = true; p.Bound = true;
+    }
+    Players.at(1).AcceptTeleport = false;
+    for (unsigned n = 0; n < 3; ++n)
+        assert(port.PrepareDungeonExit(retry, 389, 88) == "exit_teleport_rejected");
+    for (uint32 guid = 2; guid <= 5; ++guid)
+    {
+        assert(port.PrepareDungeonExit(retry, 389, 88) == "exit_teleport_requested");
+        auto& p = Players.at(guid);
+        p.Teleport = p.Location.Dungeon = false;
+        p.MapId = 1; p.InstanceId = 0;
+    }
+    calls = TeleportCalls;
+    for (unsigned n = 0; n < 10; ++n)
+        assert(port.PrepareDungeonExit(retry, 389, 88) == "exit_retry_budget_exhausted_manual_recovery");
+    assert(TeleportCalls == calls && !RealGroupExecutor(port).Cleanup(retry).Clean);
+    // Manual/natural recovery may still finish safely once observed.
+    auto& stranded = Players.at(1);
+    stranded.Location.Dungeon = false; stranded.MapId = 1; stranded.InstanceId = 0;
+    assert(port.PrepareDungeonExit(retry, 389, 88).empty());
+    assert(RealGroupExecutor(port).Cleanup(retry).Clean);
     std::cout
         << "PASS actual CoreGroupPort.cpp with fake engine APIs: live M1/control/role/level/gear/access/binding gates, "
            "five members/tank leader, human handoff, instance-safe cleanup; no real core group execution\n";

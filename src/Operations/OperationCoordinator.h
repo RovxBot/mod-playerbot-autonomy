@@ -47,6 +47,7 @@ struct OperationSettings
     bool DryRun = true;           // Refresh/plan only; no new operation writes or leases.
     bool AssembleGroups = false;
     bool TrustedDungeon = false, KillSwitch = false;
+    bool AutoExit = false;
     std::uint32_t PilotProfile = 0, PilotGuild = 0, RealmMaxExpansion = 0;
     std::uint32_t MaxReal = 1, AssemblySeconds = 90, ProgressSeconds = 600, RunSeconds = 3600;
     std::uint32_t CooldownSeconds = 300;
@@ -55,6 +56,12 @@ struct OperationSettings
     RosterRules Rules;
     bool Valid() const;
 };
+// The accepted start consumes an immutable active-run budget, clipped to the
+// already durable assembly + run cap. No config reload may extend it.
+inline std::uint64_t ActiveRunDeadline(std::uint64_t now, std::uint64_t absoluteCap, std::uint32_t runSeconds)
+{
+    return now >= absoluteCap || absoluteCap - now <= runSeconds ? absoluteCap : now + runSeconds;
+}
 // Simulation only. Real operations require authoritative executor evidence.
 Operation NextOperation(Operation const& current, std::uint64_t now, bool enabled, bool participantsValid);
 bool SameOperation(Operation const& a, Operation const& b);
