@@ -15,6 +15,7 @@ enum OperationStatement : uint32
     OpLoad,
     OpRecoverPage,
     OpExecution,
+    OpRoute,
     OpGroupSnapshot,
     OpGroupAbsent,
     OpCount

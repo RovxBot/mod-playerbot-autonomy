@@ -24,6 +24,7 @@ class OperationMySQLTests(unittest.TestCase):
             for table in ('operation_journal', 'operation_lease', 'operation_member', 'operation'):
                 cur.execute('DELETE FROM playerbot_autonomy_' + table)
             cur.execute('DELETE FROM playerbot_autonomy_execution WHERE operation_id<>0')
+            cur.execute('DELETE FROM playerbot_autonomy_dungeon_route WHERE operation_id<>0')
             cur.execute('CREATE TABLE IF NOT EXISTS guild (guildid INT UNSIGNED PRIMARY KEY, '
                         'leaderguid INT UNSIGNED, name VARCHAR(24)) ENGINE=InnoDB')
             cur.execute('DELETE FROM guild')
@@ -50,6 +51,7 @@ class OperationMySQLTests(unittest.TestCase):
                 self.op_execute(cur, 'Insert', (op,0,23,1,0,0,'PROPOSED',100,100,190,220,0,'simulation'))
                 self.op_execute(cur, 'Journal', (op,0,'PROPOSED','simulation'))
                 self.op_execute(cur, 'Execution', (op,0,0,0,0,0,0))
+                self.op_execute(cur, 'Route', (op,0,0,0,0,0))
                 for pos,guid in enumerate(guids):
                     self.op_execute(cur, 'Member', (op,pos,guid,100,23,1 if pos==0 else 2 if pos==1 else 3))
             conn.commit()
@@ -96,6 +98,25 @@ class OperationMySQLTests(unittest.TestCase):
                 if statement.strip(): cur.execute(statement)
             self.assertEqual(self.row('SELECT COUNT(*) FROM playerbot_autonomy_execution WHERE operation_id=2'),(0,))
             self.assertEqual(self.row('SELECT COUNT(*) FROM playerbot_autonomy_execution WHERE operation_id=0'),(1,))
+        self.connection.commit()
+
+    def test_catalog_route_receipt_immutable_and_migration_replay(self):
+        self.propose(1)
+        with self.connection.cursor() as cur:
+            cur.execute('DELETE FROM playerbot_autonomy_dungeon_route WHERE operation_id=1')
+            self.op_execute(cur, 'Route', (1,2,543,543,1,0x80000001))
+            with self.assertRaises(self.driver.MySQLError):
+                self.op_execute(cur, 'Route', (1,2,36,36,1,3))
+            self.assertEqual(self.row('SELECT profile_version,profile_id,map_id,realm_expansion,required_encounters '
+                                      'FROM playerbot_autonomy_dungeon_route WHERE operation_id=1'),
+                             (2,543,543,1,0x80000001))
+            self.connection.commit()
+            cur.execute('DELETE FROM playerbot_autonomy_dungeon_route WHERE operation_id=1')
+            migration = re.sub(r'(?m)^--.*$', '', (ROOT / 'data/sql/db-characters/'
+                '2026_12_26_00_playerbot_autonomy_dungeon_route.sql').read_text())
+            for statement in migration.split(';'):
+                if statement.strip(): cur.execute(statement)
+            self.assertEqual(self.row('SELECT COUNT(*) FROM playerbot_autonomy_dungeon_route WHERE operation_id=1'),(0,))
         self.connection.commit()
 
     def test_lease_conflict_atomic_and_cleanup(self):

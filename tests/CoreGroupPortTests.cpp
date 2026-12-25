@@ -585,6 +585,49 @@ int main()
         entering.State = OperationState::Closing;
         assert(port.PrepareEntryCleanup(entering) == "" && RealGroupExecutor(port).Cleanup(entering).Clean);
     }
+#if AUTONOMY_DC_CATALOG
+    // New catalog permit identity gets all real admission/portal checks for
+    // a non-RFC map; capability absence or a modified mask fails closed.
+    static DcAutonomy::Catalog const catalog{DcAutonomy::CatalogVersion,
+        [](uint32 cap)
+        {
+            std::vector<DcAutonomy::CatalogProfile> result;
+            DcAutonomy::CatalogProfile p;
+            p.id = p.map = 543; p.expansion = 1; p.minLevel = 62;
+            p.requiredEncounters = 7; p.reason = cap == 1 ? "" : "cap";
+            result.push_back(p); return result;
+        }};
+    assert(DcAutonomy::RegisterCatalog(&catalog));
+    port.ConfigurePilot(0, 1);
+    port.ConfigureCatalog(true);
+    port.ConfigureInnRendezvous(true);
+    auto expedition = Setup();
+    expedition.Route = {2, 543, 543, 1, 7};
+    for (auto& m : expedition.Members)
+    {
+        m.Faction = 0;
+        auto& player = Players.at(m.Guid);
+        player.Level = 64; player.AI.Gear = 80;
+        player.MapId = 1;
+        assert(port.CatalogCandidate(m, expedition.Route));
+        assert(Maps.LastMap == 543);
+    }
+    auto altered = expedition;
+    altered.Route.RequiredEncounters = 3;
+    assert(!port.Admission(altered).empty());
+    assert(!port.CatalogCandidate(expedition.Members.front(), altered.Route));
+    altered = expedition; altered.Route.RealmExpansion = 0;
+    assert(!port.Admission(altered).empty());
+    assert(port.Admission(expedition).empty());
+    expedition.Group = RealGroupExecutor(port).Assemble(expedition, true).Group;
+    expedition.GroupConfirmed = true;
+    assert(expedition.Group);
+    assert(port.PrepareDungeonEntry(expedition, 389, 200).State == EntryState::Failed);
+    Objects.Entrances[2230].target_mapId = 543;
+    assert(port.PrepareDungeonEntry(expedition, 543, 200).Reason == "dungeon_rendezvous_selected");
+    expedition.State = OperationState::Closing;
+    assert(port.PrepareEntryCleanup(expedition) == "" && RealGroupExecutor(port).Cleanup(expedition).Clean);
+#endif
     std::cout
         << "PASS actual CoreGroupPort.cpp with fake engine APIs: live M1/control/role/level/gear/access/binding gates, "
            "five members/tank leader, shared inn, formation travel, local portal/partial-entry, human handoff, instance-safe cleanup; no real core group execution\n";

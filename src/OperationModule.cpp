@@ -41,6 +41,7 @@ private:
         s.AutoExit = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.AutoExit", false);
         s.AutoEntry = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.AutoEntry", false);
         s.InnRendezvous = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.InnRendezvous", true);
+        s.CatalogDungeons = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.CatalogDungeons", false);
         s.PilotProfile = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.PilotProfile", 0);
         s.PilotGuild = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.PilotGuild", 0);
         s.RealmMaxExpansion = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.RealmMaxExpansion", 0);
@@ -50,6 +51,7 @@ private:
         s.ProgressSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.ProgressSeconds", 600);
         s.RunSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.RunSeconds", 3600);
         s.CooldownSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.CooldownSeconds", 300);
+        s.MapCooldownSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.MapCooldownSeconds", 900);
         s.DryRun = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.DryRun", true);
         s.MaxConcurrent = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.MaxConcurrent", 1);
         s.IntervalMs = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.IntervalMs", 5000);

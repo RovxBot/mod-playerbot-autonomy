@@ -164,6 +164,7 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
           "playerbot_autonomy_enrollment_audit", "playerbot_autonomy_transition_receipt",
           "playerbot_autonomy_enrollment", "guild_member", "guild"})
         guildStore.Raw(std::string("DELETE FROM ") + table);
+    guildStore.Raw("DELETE FROM playerbot_autonomy_dungeon_route WHERE operation_id<>0");
     FakeGuildMgr.Guilds.clear();
     FakeCharacterCache.Entries.clear();
     FakeOtherPlayers.clear();
@@ -239,6 +240,9 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
     store.Raw("DELETE FROM playerbot_autonomy_execution WHERE operation_id=" + std::to_string(op.Id));
     assert(!OperationStore::Decode(Await(store.Load(op.Id)), decoded, leases));
     store.Raw("INSERT INTO playerbot_autonomy_execution VALUES(" + std::to_string(op.Id) + ",1,0,0,0,0,0,0)");
+    store.Raw("DELETE FROM playerbot_autonomy_dungeon_route WHERE operation_id=" + std::to_string(op.Id));
+    assert(!OperationStore::Decode(Await(store.Load(op.Id)), decoded, leases));
+    store.Raw("INSERT INTO playerbot_autonomy_dungeon_route VALUES(" + std::to_string(op.Id) + ",0,0,0,0,0)");
     auto validated = NextOperation(op, OperationClock + 1, true, true);
     assert(Await(store.Save(validated, &op)));
     auto reserved = NextOperation(validated, OperationClock + 2, true, true);
@@ -397,6 +401,7 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
         FakeLostCommitAcknowledgement = false;
         assert(groups.Creates == 1 && groups.Adds == 4 && real.Operations().size() == 1);
         auto owned = real.Operations().begin()->second;
+        assert(owned.Route == LegacyDungeon(1));
         assert(owned.Execution == ExecutionMode::RealGroup && owned.Group == 991 && owned.CreationFenced &&
                owned.State == OperationState::Assembling);
         for (unsigned n = 0; n < 10; ++n) tick();
@@ -701,6 +706,26 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
         std::cout << "PASS missing/incompatible profile provider: no real admission, groups or leases\n";
     }
 #endif
+    {
+        auto catalog = FixtureOperation(9007199254742999ULL);
+        catalog.Execution = ExecutionMode::RealGroup;
+        catalog.Route = {2, 543, 543, 1, 0x80000001u};
+        assert(Await(store.Save(catalog, nullptr)));
+        Operation loaded;
+        uint64 leases = 0;
+        assert(OperationStore::Decode(Await(store.Load(catalog.Id)), loaded, leases));
+        assert(SameOperation(catalog, loaded) && !leases);
+        auto closed = catalog;
+        closed.State = OperationState::Cancelled;
+        ++closed.Revision; ++closed.Attempts; ++closed.ChangedAt;
+        closed.Reason = "catalog_receipt_fixture_cancel";
+        assert(Await(store.Save(closed, &catalog)));
+        assert(OperationStore::Decode(Await(store.Load(catalog.Id)), loaded, leases));
+        assert(SameOperation(closed, loaded) && !leases);
+        store.Raw("DELETE FROM playerbot_autonomy_dungeon_route WHERE operation_id=9007199254742999");
+        assert(!OperationStore::Decode(Await(store.Load(catalog.Id)), loaded, leases));
+        std::cout << "PASS production catalog route receipt: uint32 mask, immutable state transitions and missing-row rejection\n";
+    }
     AutonomyOperationCommands commands;
     auto handler = commands.GetCommands().at(0).Handler;
     ChatHandler console;

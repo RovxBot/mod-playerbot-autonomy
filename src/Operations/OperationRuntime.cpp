@@ -1,4 +1,5 @@
 #include "OperationRuntime.h"
+#include "DungeonSelection.h"
 
 #include <algorithm>
 #include <chrono>
@@ -65,6 +66,8 @@ void OperationRuntime::Configure(OperationSettings settings)
     }
     Groups().ConfigurePilot(settings.PilotProfile, settings.RealmMaxExpansion);
     Groups().ConfigureInnRendezvous(settings.InnRendezvous);
+    Groups().ConfigureCatalog(settings.CatalogDungeons);
+    _catalogLogged = false;
     _planIn = _refreshIn = 0;
     if (!_settings.Enabled)
     {
@@ -242,7 +245,7 @@ void OperationRuntime::Refresh()
 }
 PartyPlan OperationRuntime::Plan(uint32 guild) const
 {
-    if (_settings.AssembleGroups && guild != _settings.PilotGuild)
+    if (_settings.AssembleGroups && !_settings.CatalogDungeons && guild != _settings.PilotGuild)
     {
         PartyPlan outside;
         outside.Guild = guild;
@@ -273,23 +276,38 @@ PartyPlan OperationRuntime::Plan(uint32 guild) const
     auto rules = _settings.Rules;
     if (_settings.AssembleGroups)
     {
-#if AUTONOMY_DC_BRIDGE
-        auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _settings.PilotProfile);
-        if (profile && DcAutonomy::PilotAllowed(profile->version, profile->id, profile->map,
-                                               profile->difficulty, _settings.RealmMaxExpansion))
+        if (_settings.CatalogDungeons)
         {
-            rules.MinLevel = std::max(rules.MinLevel, profile->minLevel);
-            rules.MaxLevel = std::min(rules.MaxLevel, DcAutonomy::PilotMaxLevel(_settings.RealmMaxExpansion));
-            rules.MinItemLevel = std::max(rules.MinItemLevel, profile->minItemLevel);
+            auto profiles = CatalogCandidates(_settings.RealmMaxExpansion);
+            if (profiles.empty())
+            {
+                PartyPlan unavailable;
+                unavailable.Guild = guild;
+                unavailable.Reason = "dungeon_catalog_unavailable_or_empty";
+                return unavailable;
+            }
+            auto last = _lastCatalogMapByGuild.find(guild);
+            return PlanCatalogParty(candidates, rules, std::move(profiles), guild, faction, _now,
+                                    last == _lastCatalogMapByGuild.end() ? 0 : last->second,
+                                    _catalogMapCooldown, [this](auto const& m, auto const& route)
+                                    { return Groups().CatalogCandidate(m, route); });
         }
-        else
-#endif
+        auto route = LegacyDungeon(_settings.RealmMaxExpansion);
+        auto profile = _settings.PilotProfile == 1 ? ResolveDungeon(route) : std::nullopt;
+        if (!profile)
         {
             PartyPlan unavailable;
             unavailable.Guild = guild;
             unavailable.Reason = "dungeon_profile_provider_unavailable_or_invalid";
             return unavailable;
         }
+        rules.MinLevel = std::max(rules.MinLevel, profile->MinLevel);
+        rules.MaxLevel = std::min(rules.MaxLevel, route.RealmExpansion ? 70u : 60u);
+        rules.MinItemLevel = std::max(rules.MinItemLevel, profile->MinItemLevel);
+        auto plan = PlanParty(candidates, rules, guild, faction, _now);
+        if (plan.Complete())
+            plan.Route = route;
+        return plan;
     }
     return PlanParty(candidates, rules, guild, faction, _now);
 }
@@ -314,8 +332,18 @@ bool OperationRuntime::ManagedGuilds(Operation const& operation, bool stopping) 
 }
 bool OperationRuntime::Validate(Operation const& operation, bool requireLease) const
 {
-    if (operation.Execution == ExecutionMode::RealGroup && operation.Guild != _settings.PilotGuild)
-        return false;
+    std::optional<DungeonCandidate> profile;
+    if (operation.Execution == ExecutionMode::RealGroup)
+    {
+        if (!operation.Route.Valid() || operation.Route.RealmExpansion != _settings.RealmMaxExpansion ||
+            operation.Route.IsCatalog() != _settings.CatalogDungeons ||
+            (!_settings.CatalogDungeons && (operation.Guild != _settings.PilotGuild ||
+             operation.Route.Profile != _settings.PilotProfile)))
+            return false;
+        profile = ResolveDungeon(operation.Route);
+        if (!profile)
+            return false;
+    }
     if (!ManagedGuilds(operation)) return false;
     uint32 low = 80, high = 0;
     bool owned = false;
@@ -335,17 +363,8 @@ bool OperationRuntime::Validate(Operation const& operation, bool requireLease) c
             m.Grouped = m.InInstance = false;
             m.Online = m.Available = true;
         }
-        if (operation.Execution == ExecutionMode::RealGroup)
-        {
-#if AUTONOMY_DC_BRIDGE
-            auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _settings.PilotProfile);
-            if (!profile || !DcAutonomy::PilotEligible(*profile, _settings.RealmMaxExpansion,
-                                                       m.Level, m.EquippedItemLevel))
-                return false;
-#else
+        if (profile && !DungeonEligible(*profile, m.Level, m.EquippedItemLevel))
             return false;
-#endif
-        }
         if (!RosterRejection(m, _settings.Rules, operation.Guild, operation.Faction, _now, operation.Id).empty() ||
             m.Account != member.Account || m.Role != member.Role || m.Reservation != (requireLease ? operation.Id : 0))
             return false;
@@ -447,13 +466,16 @@ void OperationRuntime::Read(uint64 id)
                 (!_operations.count(id) || _operations.at(id).Revision != durable.Revision))
             {
                 LOG_INFO("module", "autonomy_expedition id={} guild={} group={} state={} revision={} age_s={} "
-                         "deadline={} succeeded={} reason={}", id, durable.Guild, durable.Group,
-                         OperationStateName(durable.State), durable.Revision,
+                         "map={} profile_version={} profile={} required_mask={} deadline={} succeeded={} reason={}",
+                         id, durable.Guild, durable.Group, OperationStateName(durable.State), durable.Revision,
                          _now >= durable.CreatedAt ? _now - durable.CreatedAt : 0,
-                         durable.Deadline, durable.Succeeded, durable.Reason);
+                         durable.Route.Map, durable.Route.Version, durable.Route.Profile,
+                         durable.Route.RequiredEncounters, durable.Deadline, durable.Succeeded, durable.Reason);
             }
             if (Terminal(durable.State))
             {
+                if (durable.Route.IsCatalog() && durable.Route.Valid())
+                    _catalogMapCooldown[durable.Route.Map] = _now + _settings.MapCooldownSeconds;
                 if (_recoveryLoginOperation == id)
                 {
                     _recoveryLogin.Clear();
@@ -568,9 +590,9 @@ bool OperationRuntime::Authorize(DcAutonomy::Permit const& p, bool consume)
         _settings.KillSwitch || !_operations.count(p.operation))
         return false;
     auto const& op = _operations.at(p.operation);
-    if (p.profileVersion != DcAutonomy::PilotVersion || p.profile != _settings.PilotProfile ||
-        p.realmExpansion != _settings.RealmMaxExpansion ||
-        !DcAutonomy::PilotAllowed(p.profileVersion, p.profile, p.map, p.difficulty, p.realmExpansion))
+    if (!op.Route.Valid() || p.profileVersion != op.Route.Version || p.profile != op.Route.Profile ||
+        p.map != op.Route.Map || p.difficulty != 0 || p.realmExpansion != op.Route.RealmExpansion ||
+        p.realmExpansion != _settings.RealmMaxExpansion)
         return false;
     if (op.Execution != ExecutionMode::RealGroup || !op.GroupConfirmed || op.Group != p.group ||
         op.Leader != p.leader || Terminal(op.State) || op.State == OperationState::Closing ||
@@ -930,29 +952,34 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
                     _decision = "trusted_dungeon_disabled_group_ready";
                 else if (!bridge)
                     _decision = "dungeon_adapter_unavailable";
-                else if (auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _settings.PilotProfile))
+                else if (current.Route.Valid())
                 {
                     if (_settings.AutoEntry && !(_permit && _permitConsumed && _permit->operation == current.Id))
                     {
-                        auto entry = Groups().PrepareDungeonEntry(current, profile->map, _now);
+                        auto entry = Groups().PrepareDungeonEntry(current, current.Route.Map, _now);
                         RecordEntry(current, entry.Reason);
                         if (entry.State == EntryState::Failed)
                         {
                             change(OperationState::Closing, entry.Reason);
+                            // This early closing return must advance the CAS
+                            // revision just like the common epilogue.
+                            ++next.Revision;
+                            ++next.Attempts;
+                            next.ChangedAt = _now;
                             return next;
                         }
                         if (entry.State != EntryState::Ready)
                             return next;
                         group = Groups().Inspect(current.Group);
                     }
-                    if (group.Map != profile->map || !group.Instance)
+                    if (group.Map != current.Route.Map || !group.Instance)
                         return next;
                     if (!_permit || _permit->operation != current.Id || (!_permitConsumed && _now >= _permit->expires))
                     {
                         DcAutonomy::Permit p;
-                        p.profileVersion = profile->version;
-                        p.profile = profile->id;
-                        p.realmExpansion = _settings.RealmMaxExpansion;
+                        p.profileVersion = current.Route.Version;
+                        p.profile = current.Route.Profile;
+                        p.realmExpansion = current.Route.RealmExpansion;
                         p.owner = _providerIdentity;
                         p.operation = current.Id;
                         p.revision = current.Revision;
@@ -962,8 +989,8 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
                         p.expires = _now + 10;
                         p.group = current.Group;
                         p.leader = current.Leader;
-                        p.map = profile->map;
-                        p.difficulty = profile->difficulty;
+                        p.map = current.Route.Map;
+                        p.difficulty = 0;
                         p.instance = group.Instance;
                         auto guids = ParticipantGuids(current);
                         std::copy(guids.begin(), guids.end(), p.members.begin());
@@ -979,7 +1006,10 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
                     if (!DcAutonomy::Matches(status, *_permit))
                         change(OperationState::Closing, "dungeon_executor_identity_mismatch");
                     else if (status.state == DcAutonomy::State::Running || status.state == DcAutonomy::State::Paused)
-                        change(OperationState::Active, "trusted_dungeon_start_acknowledged");
+                        change(current.Route.IsCatalog() && status.requiredEncounters != current.Route.RequiredEncounters ?
+                            OperationState::Closing : OperationState::Active,
+                            current.Route.IsCatalog() && status.requiredEncounters != current.Route.RequiredEncounters ?
+                            "catalog_completion_mask_mismatch" : "trusted_dungeon_start_acknowledged");
                     else if (_permitConsumed)
                         change(OperationState::Closing, "trusted_dungeon_start_failed");
                 }
@@ -1006,11 +1036,16 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
                 change(OperationState::Closing, "dungeon_executor_identity_mismatch");
             else if (DcAutonomy::Terminal(status.state))
             {
-                next.Succeeded = status.state == DcAutonomy::State::Completed &&
+                bool complete = current.Route.IsCatalog() ?
+                    (current.Route.Valid() && status.requiredEncounters == current.Route.RequiredEncounters &&
+                     (status.encounters & current.Route.RequiredEncounters) == current.Route.RequiredEncounters) :
                     DcAutonomy::PilotCompleted(true, status.encounters, status.requiredEncounters);
+                next.Succeeded = status.state == DcAutonomy::State::Completed && complete;
                 change(OperationState::Closing, status.state == DcAutonomy::State::Completed && !next.Succeeded ?
                     "dungeon_completion_evidence_rejected" : status.reason);
             }
+            else if (current.Route.IsCatalog() && status.requiredEncounters != current.Route.RequiredEncounters)
+                change(OperationState::Closing, "catalog_completion_mask_mismatch");
             else if (!status.lastProgress ||
                      (_now >= status.lastProgress && _now - status.lastProgress >= _settings.ProgressSeconds))
                 change(OperationState::Closing, "dungeon_no_progress_timeout");
@@ -1091,6 +1126,19 @@ void OperationRuntime::Update(uint32 diff)
     else if (diff >= _planIn)
     {
         _planIn = _settings.IntervalMs;
+#if AUTONOMY_DC_CATALOG
+        if (_settings.Enabled && _settings.CatalogDungeons && !_catalogLogged)
+            if (auto const* catalog = DcAutonomy::GetCatalog())
+            {
+                auto profiles = catalog->list(_settings.RealmMaxExpansion);
+                _catalogLogged = !profiles.empty();
+                for (auto const& p : profiles)
+                    LOG_INFO("module", "autonomy_dungeon_catalog map={} name={} profile_version={} min_level={} required_mask={} outcome={}",
+                             p.map, p.name, p.version, p.minLevel, p.requiredEncounters,
+                             DcAutonomy::CatalogAllowed(p, p.version, p.id, p.map, p.difficulty, _settings.RealmMaxExpansion) ?
+                                 "eligible" : (p.reason.empty() ? "realm_or_profile_ineligible" : p.reason));
+            }
+#endif
         if (!_operations.empty() && (!_planTurn || _operations.size() >= _settings.MaxConcurrent || !_settings.Enabled))
         {
             auto it = _operations.upper_bound(_opCursor);
@@ -1119,6 +1167,10 @@ void OperationRuntime::Update(uint32 diff)
                 _planningGuild = it->first;
                 auto plan = Plan(it->second.Guild);
                 _decision = plan.Reason;
+                // Progress even if a preferred map denied all selected
+                // members. Diagnostics do not advance the selection cursor.
+                if (plan.CatalogCursor && !plan.Complete() && _now >= _cooldownUntil && !_settings.DryRun)
+                    _lastCatalogMapByGuild[plan.Guild] = plan.CatalogCursor;
                 if (plan.Complete() && !_settings.DryRun && !_settings.KillSwitch && _now >= _cooldownUntil &&
                     _operations.size() < _settings.MaxConcurrent &&
                     (!_settings.AssembleGroups || std::none_of(_operations.begin(), _operations.end(),
@@ -1136,7 +1188,10 @@ void OperationRuntime::Update(uint32 diff)
                     if (_settings.AssembleGroups)
                     {
                         op.Execution = ExecutionMode::RealGroup;
+                        op.Route = plan.Route;
                         op.Reason = "real_group_proposed";
+                        if (op.Route.IsCatalog())
+                            _lastCatalogMapByGuild[op.Guild] = op.Route.Map;
                     }
                     op.CreatedAt = op.ChangedAt = _now;
                     op.Deadline = _now + (op.Execution == ExecutionMode::RealGroup ?
@@ -1228,6 +1283,7 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
         << " writes=" << _writes << " failures=" << _failures << " lease_conflicts=" << _conflicts
         << " group_checks=" << _groupCalls << " real_gate=" << _settings.AssembleGroups
         << " auto_exit=" << _settings.AutoExit << " auto_entry=" << _settings.AutoEntry << " inn_rendezvous=" << _settings.InnRendezvous
+        << " catalog_dungeons=" << _settings.CatalogDungeons
         << " trusted_gate=" << _settings.TrustedDungeon << " kill_switch=" << _settings.KillSwitch
         << " pilot_profile=" << _settings.PilotProfile << " pilot_guild=" << _settings.PilotGuild
         << " realm_max_expansion=" << _settings.RealmMaxExpansion
@@ -1245,7 +1301,8 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
             reserved += Runtime().Cache().OperationOwner(guid) == op.Id;
         out << " [id=" << op.Id << " guild=" << op.Guild << " state=" << OperationStateName(op.State)
             << " mode=" << (op.Execution == ExecutionMode::RealGroup ? "REAL" : "SIMULATED")
-            << " group=" << op.Group << " creation_fenced=" << op.CreationFenced << " group_sql_confirmed=" << op.GroupConfirmed
+            << " group=" << op.Group << " map=" << op.Route.Map << " profile=" << op.Route.Profile
+            << " profile_version=" << op.Route.Version << " creation_fenced=" << op.CreationFenced << " group_sql_confirmed=" << op.GroupConfirmed
             << " age_s=" << (_now >= op.CreatedAt ? _now - op.CreatedAt : 0) << " reason=" << op.Reason << ']';
     }
     if (_pending)
@@ -1292,7 +1349,8 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
             }
         }
         out << " guild=" << guild << " tanks=" << plan.Tanks << " healers=" << plan.Healers << " dps=" << plan.Dps
-            << " plan=" << plan.Reason << " online_snapshots=" << online << " equipment_known=" << equipment
+            << " plan=" << plan.Reason << " selected_map=" << plan.Route.Map
+            << " online_snapshots=" << online << " equipment_known=" << equipment
             << " profession_capable=" << professions;
         for (auto const& reason : plan.Rejections)
             out << " reject_" << reason.first << '=' << reason.second;

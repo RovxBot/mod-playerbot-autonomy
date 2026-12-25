@@ -26,6 +26,9 @@ public:
     virtual bool Available() const { return true; }
     virtual void ConfigurePilot(std::uint32_t, std::uint32_t) {}
     virtual void ConfigureInnRendezvous(bool) {}
+    virtual void ConfigureCatalog(bool) {}
+    // Pre-reservation access/equipment check for the actual catalog candidate.
+    virtual bool CatalogCandidate(RosterMember const&, DungeonChoice const&) const { return false; }
     virtual std::string Admission(Operation const&) const = 0;
     virtual GroupEvidence Inspect(std::uint32_t group) const = 0;
     virtual std::uint32_t Create(std::uint32_t leader) = 0;

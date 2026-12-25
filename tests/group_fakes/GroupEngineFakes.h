@@ -413,7 +413,7 @@ struct MapMgr
     Map::EnterState PlayerCannotEnter(uint32 map, Player*, bool)
     {
         LastMap = map;
-        return Allowed && (map == 389 || map == 1 || map == 0 || map == 530) ? Map::CAN_ENTER : Map::DENIED;
+        return Allowed && (map == 389 || map == 543 || map == 1 || map == 0 || map == 530) ? Map::CAN_ENTER : Map::DENIED;
     }
 };
 struct AreaTriggerTeleport

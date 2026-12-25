@@ -164,28 +164,48 @@ public:
         _innIndexReady = false;
         _innSpawns.clear();
     }
-    std::string PilotAdmission(Player* p) const
+    void ConfigureCatalog(bool enabled) override { _catalogMode = enabled; }
+    DungeonChoice Route(Operation const& op) const
+    {
+        if (!op.Route.Empty())
+            return op.Route;
+        // Legacy adapter clients may still supply the explicit RFC pilot.
+        // The scheduler never launches a migrated zero-route operation.
+        return (!_catalogMode && _pilot == 1) ? LegacyDungeon(_realmExpansion) : DungeonChoice{};
+    }
+    std::string PilotAdmission(Player* p, DungeonChoice const& route) const
     {
 #if AUTONOMY_DC_BRIDGE
-        auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _pilot);
-        if (!profile || !DcAutonomy::PilotAllowed(profile->version, profile->id, profile->map,
-                                                profile->difficulty, _realmExpansion))
+        auto profile = ResolveDungeon(route);
+        if (!profile || route.RealmExpansion != _realmExpansion || route.IsCatalog() != _catalogMode)
             return "unsupported_pilot_or_realm_progression";
-        if (!DcAutonomy::PilotEligible(*profile, _realmExpansion, p->GetLevel(),
-                                       GET_PLAYERBOT_AI(p)->GetEquipGearScore(p)))
+        if (!DungeonEligible(*profile, p->GetLevel(), GET_PLAYERBOT_AI(p)->GetEquipGearScore(p)))
             return "pilot_level_or_equipment_ineligible";
         if (!DcAutonomy::PilotEquipmentReady(p, INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND,
                                              EQUIPMENT_SLOT_START, EQUIPMENT_SLOT_END))
             return "pilot_equipment_missing_or_broken";
-        // Calls the core's normal access policy, including script hooks and
-        // progression requirements. It grants no missing access requirement.
-        if (sMapMgr->PlayerCannotEnter(profile->map, p, true) != Map::CAN_ENTER)
+        // Normal core admission, not a grant of keys, levels or attunements.
+        if (sMapMgr->PlayerCannotEnter(route.Map, p, true) != Map::CAN_ENTER)
             return "pilot_ordinary_instance_access_denied";
         return "";
 #else
-        (void)p;
+        (void)p; (void)route;
         return "dungeon_profile_provider_unavailable";
 #endif
+    }
+    bool CatalogCandidate(RosterMember const& member, DungeonChoice const& route) const override
+    {
+        auto* p = Find(member.Guid);
+        return _catalogMode && route.IsCatalog() && Controlled(p) && p->GetGuildId() == member.Guild &&
+               p->GetSession()->GetAccountId() == member.Account && p->GetTeamId() == member.Faction &&
+               p->IsInWorld() && p->IsAlive() && !p->IsInCombat() && !p->IsBeingTeleported() &&
+               !p->IsInFlight() && p->GetMap() && Outdoor(p->GetMapId(), _realmExpansion) &&
+               !p->GetTransport() && !p->GetVehicle() && !p->GetGroup() && !p->GetOriginalGroup() &&
+               !p->GetGroupInvite() && !p->InBattlegroundQueue() && !p->InBattleground() && !p->InArena() &&
+               sLFGMgr->GetState(p->GetGUID()) == lfg::LFG_STATE_NONE && !Bound(p) &&
+               p->GetDungeonDifficulty() == DUNGEON_DIFFICULTY_NORMAL &&
+               p->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_NORMAL &&
+               PilotAdmission(p, route).empty();
     }
     void Changed(uint32 id, uint32 member = 0)
     {
@@ -232,7 +252,7 @@ public:
             if (p->GetDungeonDifficulty() != DUNGEON_DIFFICULTY_NORMAL ||
                 p->GetRaidDifficulty() != RAID_DIFFICULTY_10MAN_NORMAL)
                 return "existing_difficulty_would_be_changed";
-            auto rejection = PilotAdmission(p);
+            auto rejection = PilotAdmission(p, Route(op));
             if (!rejection.empty())
                 return rejection;
             if (p->GetTeamId() != op.Faction || p->GetGuildId() != m.Guild || m.Guild != op.Guild ||
@@ -333,7 +353,7 @@ public:
             p->GetSession()->GetAccountId() != m.Account || p->GetGuildId() != m.Guild ||
             Runtime().Cache().OperationOwner(member) != op.Id)
             return false;
-        if (!PilotAdmission(p).empty())
+        if (!PilotAdmission(p, Route(op)).empty())
             return false;
         {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -376,14 +396,10 @@ public:
         auto wait = [](std::string reason) { return EntryResult{EntryState::Waiting, std::move(reason)}; };
         if (op.State != OperationState::Assembling || !map || !EntryIdentity(op))
             return fail("entry_owned_group_or_member_changed");
-#if AUTONOMY_DC_BRIDGE
-        auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _pilot);
-        if (!profile || profile->map != map ||
-            !DcAutonomy::PilotAllowed(profile->version, profile->id, profile->map, profile->difficulty, _realmExpansion))
+        auto route = Route(op);
+        if (!ResolveDungeon(route) || route.Map != map || route.RealmExpansion != _realmExpansion ||
+            route.IsCatalog() != _catalogMode)
             return fail("entry_profile_or_progression_denied");
-#else
-        return fail("entry_profile_provider_unavailable");
-#endif
         auto prior = EntryReceipt(op);
         EntryEvidence entry;
         if (prior)
@@ -482,7 +498,7 @@ public:
             if (p->GetMapId() != entry.SourceMap || !std::isfinite(distance) ||
                 (!entry.Inn.Spawn && distance > LocalEntranceRange))
                 return fail("entry_member_outside_local_approach");
-            if (auto reason = PilotAdmission(p); !reason.empty())
+            if (auto reason = PilotAdmission(p, Route(op)); !reason.empty())
                 return fail(reason);
             allAtPortal = allAtPortal && p->IsInAreaTriggerRadius(trigger);
         }
@@ -832,7 +848,7 @@ private:
             if (!p->IsAlive() || p->IsInCombat() || p->IsInFlight() || p->GetTransport() || p->GetVehicle() ||
                 Bound(p) || !Outdoor(p->GetMapId(), _realmExpansion))
                 return {EntryState::Failed, "entry_rendezvous_member_not_safe"};
-            if (auto reason = PilotAdmission(p); !reason.empty())
+            if (auto reason = PilotAdmission(p, Route(op)); !reason.empty())
                 return {EntryState::Failed, reason};
             if (sMapMgr->PlayerCannotEnter(inn.Map, p, true) != Map::CAN_ENTER)
                 return {EntryState::Failed, "entry_rendezvous_outdoor_access_denied"};
@@ -1014,7 +1030,7 @@ private:
         return {};
     }
     uint32 _pilot = 0, _realmExpansion = 0;
-    bool _innRendezvous = true, _innIndexReady = false;
+    bool _innRendezvous = true, _innIndexReady = false, _catalogMode = false;
     std::vector<uint32> _innSpawns;
     mutable std::mutex _mutex;
     std::map<uint32, bool> _tracked;
