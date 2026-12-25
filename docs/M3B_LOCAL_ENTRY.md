@@ -1,6 +1,9 @@
 # M3B — ordinary local portal entry and partial-entry recovery
 
 Follow-up to #35 and #36, advancing #30 and #34. **Source candidate only.**
+The later [innkeeper rendezvous](M3B_INN_RENDEZVOUS.md) adds an outdoor
+meeting point for remote parties; the local mode below remains available
+with InnRendezvous=0.
 Dungeon Clear remains responsible for in-instance route selection, pulls,
 triggers, scripts and encounters; this adds no parallel dungeon AI.
 

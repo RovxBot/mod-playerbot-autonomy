@@ -40,12 +40,13 @@ private:
         s.TrustedDungeon = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.TrustedDungeon", false);
         s.AutoExit = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.AutoExit", false);
         s.AutoEntry = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.AutoEntry", false);
+        s.InnRendezvous = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.InnRendezvous", true);
         s.PilotProfile = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.PilotProfile", 0);
         s.PilotGuild = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.PilotGuild", 0);
         s.RealmMaxExpansion = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.RealmMaxExpansion", 0);
         s.KillSwitch = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Operations.KillSwitch", false);
         s.MaxReal = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.MaxReal", 1);
-        s.AssemblySeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.AssemblySeconds", 90);
+        s.AssemblySeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.AssemblySeconds", 600);
         s.ProgressSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.ProgressSeconds", 600);
         s.RunSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.RunSeconds", 3600);
         s.CooldownSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.CooldownSeconds", 300);

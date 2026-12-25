@@ -72,16 +72,19 @@ PlayerbotAutonomy.Operations.DryRun = 1
 # Only dedicated, persistent managed bots; no existing bindings/difficulty changes.
 PlayerbotAutonomy.Operations.AssembleGroups = 0
 # Optional companion v2 provider; also needs DungeonClear.Autonomy.Enable=1.
-# Ragefire Chasm normal only. Eligible/co-located group; optional local entry below.
+# Ragefire Chasm normal only. Eligible group; optional autonomous outdoor rendezvous and entry below.
 PlayerbotAutonomy.Operations.TrustedDungeon = 0
 # Opt-in exit of a confirmed owned dungeon party after exact executor stop.
 # Includes narrowly authorized cleanup login for a disconnected leased member.
 # Keep enabled while draining operations; never teleports into an instance.
 PlayerbotAutonomy.Operations.AutoExit = 0
-# Walk to the verified normal entrance from nearby terrain and use the normal
+# Automatically approach the selected normal entrance and use the ordinary
 # area-trigger handler. Requires AssembleGroups, TrustedDungeon and AutoExit.
-# No cross-continent travel or direct teleport into a dungeon.
+# No direct teleport into a dungeon.
 PlayerbotAutonomy.Operations.AutoEntry = 0
+# With AutoEntry enabled, rendezvous at the nearest eligible outdoor innkeeper
+# before moving as a party. Disable to retain the former 150-yard local approach.
+PlayerbotAutonomy.Operations.InnRendezvous = 1
 # Explicit profile opt-in: 0 disabled, 1 RFC profile v1 (map 389 normal).
 # Required for real assembly. Unknown profiles are refused. No free progression.
 PlayerbotAutonomy.Operations.PilotProfile = 0
@@ -96,8 +99,9 @@ PlayerbotAutonomy.Operations.RealmMaxExpansion = 0
 PlayerbotAutonomy.Operations.KillSwitch = 0
 # Pilot supports exactly one real operation. Invalid values fail closed.
 PlayerbotAutonomy.Operations.MaxReal = 1
-# 30..300 seconds, includes durable assembly and waiting for co-location.
-PlayerbotAutonomy.Operations.AssemblySeconds = 90
+# 30..1800 seconds, includes durable assembly, inn rendezvous and approach.
+# Existing explicit configuration values remain authoritative.
+PlayerbotAutonomy.Operations.AssemblySeconds = 600
 # 30..1800 without actual DC progress; total run limit up to 7200 seconds.
 PlayerbotAutonomy.Operations.ProgressSeconds = 600
 PlayerbotAutonomy.Operations.RunSeconds = 3600

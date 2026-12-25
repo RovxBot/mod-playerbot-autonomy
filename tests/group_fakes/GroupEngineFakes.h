@@ -1,6 +1,8 @@
 #ifndef AUTONOMY_GROUP_ENGINE_FAKES_H
 #define AUTONOMY_GROUP_ENGINE_FAKES_H
 #include <cstdint>
+#include <cmath>
+#include <set>
 #include <cassert>
 #include <array>
 #include <map>
@@ -68,13 +70,69 @@ struct AreaTrigger
 inline constexpr int FORCED_MOVEMENT_NONE = 0;
 inline unsigned MoveCalls = 0, EntryCalls = 0;
 inline uint32 LastEntryGuid = 0;
+enum MovementSlot { MOTION_SLOT_ACTIVE };
+enum MovementGeneratorType { IDLE_MOTION_TYPE, FOLLOW_MOTION_TYPE, POINT_MOTION_TYPE };
+struct MovementGenerator {};
+template<class T> struct FollowMovementGenerator : MovementGenerator
+{
+    T* Target = nullptr;
+    T* GetTarget() const { return Target; }
+};
+template<class T> struct PointMovementGenerator : MovementGenerator
+{
+    float X = 0, Y = 0, Z = 0;
+    bool GetDestination(float& x, float& y, float& z) const { x = X; y = Y; z = Z; return true; }
+};
+inline unsigned FollowCalls = 0, StopCalls = 0;
 struct MotionMaster
 {
-    void MovePoint(uint32, float, float, float, int, float, float, bool generatePath, bool forceDestination)
+    MovementGeneratorType Type = IDLE_MOTION_TYPE;
+    FollowMovementGenerator<Player> Follow;
+    PointMovementGenerator<Player> Point;
+    bool Moving = false;
+    void MovePoint(uint32, float x, float y, float z, int, float, float, bool generatePath, bool forceDestination)
     {
         assert(generatePath && !forceDestination);
         ++MoveCalls;
+        Type = POINT_MOTION_TYPE;
+        Point.X = x; Point.Y = y; Point.Z = z;
+        Moving = true;
     }
+    void MoveFollow(Player* target, float, float)
+    {
+        ++FollowCalls;
+        Type = FOLLOW_MOTION_TYPE;
+        Follow.Target = target;
+        Moving = true;
+    }
+    MovementGeneratorType GetMotionSlotType(int) const { return Type; }
+    MovementGenerator* GetMotionSlot(int)
+    {
+        return Type == FOLLOW_MOTION_TYPE ? static_cast<MovementGenerator*>(&Follow) : static_cast<MovementGenerator*>(&Point);
+    }
+    void MovementExpiredOnSlot(MovementSlot) { ++StopCalls; Type = IDLE_MOTION_TYPE; Moving = false; }
+};
+struct FactionTemplateEntry
+{
+    uint32 faction = 0;
+    bool Friendly = false, Hostile = false, Neutral = false;
+    bool IsHostileTo(FactionTemplateEntry const&) const { return Hostile; }
+    bool IsFriendlyTo(FactionTemplateEntry const&) const { return Friendly; }
+    bool IsNeutralToAll() const { return Neutral; }
+};
+struct FactionEntry { bool CanHaveReputation() const { return true; } };
+template<class T> struct FakeStore
+{
+    std::map<uint32, T> Data;
+    T const* LookupEntry(uint32 id) const { auto it = Data.find(id); return it == Data.end() ? nullptr : &it->second; }
+};
+inline FakeStore<FactionTemplateEntry> sFactionTemplateStore;
+inline FakeStore<FactionEntry> sFactionStore;
+inline constexpr int REP_NEUTRAL = 4;
+struct ReputationMgr
+{
+    bool War = false;
+    bool IsAtWar(FactionEntry const*) const { return War; }
 };
 struct WorldSession
 {
@@ -117,6 +175,15 @@ struct Player
     bool AcceptTeleport = true, Online = true;
     bool AtPortal = true, AcceptEntry = true, Transport = false, Vehicle = false;
     float PortalDistance = 10.f;
+    bool UseCoordinates = false;
+    float X = 0, Y = 0, Z = 0, TeleportX = 0, TeleportY = 0, TeleportZ = 0;
+    uint32 TeleportMap = 0, Phase = 1, Faction = 99;
+    int Reputation = REP_NEUTRAL;
+    ReputationMgr Rep;
+    bool InSamePhase(uint32 phase) const { return Phase & phase; }
+    FactionTemplateEntry const* GetFactionTemplateEntry() const { return sFactionTemplateStore.LookupEntry(Faction); }
+    ReputationMgr& GetReputationMgr() { return Rep; }
+    int GetReputationRank(uint32) const { return Reputation; }
     MotionMaster Motion;
     bool Combat = false, Teleport = false, Flight = false, Bg = false, Arena = false, Queue = false, Bound = false;
     uint32 BoundMap = 389, BoundInstance = 88;
@@ -134,7 +201,13 @@ struct Player
     MotionMaster* GetMotionMaster() { return &Motion; }
     bool GetTransport() const { return Transport; }
     bool GetVehicle() const { return Vehicle; }
-    float GetDistance(float, float, float) const { return PortalDistance; }
+    float GetDistance(float x, float y, float z) const
+    {
+        return UseCoordinates ? std::sqrt((X-x)*(X-x)+(Y-y)*(Y-y)+(Z-z)*(Z-z)) : PortalDistance;
+    }
+    float GetDistance(Player const* p) const { return GetDistance(p->X, p->Y, p->Z); }
+    bool IsStopped() const { return !Motion.Moving; }
+    void StopMoving() { Motion.Moving = false; }
     bool IsInAreaTriggerRadius(AreaTrigger const* trigger) const { return AtPortal && MapId == trigger->map; }
     uint32 GetGuildId() const { return Guild; }
     bool IsGameMaster() const { return Gm; }
@@ -156,11 +229,12 @@ struct Player
     uint32 GetTeamId() const { return Team; }
     Difficulty GetDungeonDifficulty() const { return DungeonDifficulty; }
     Difficulty GetRaidDifficulty() const { return RaidDifficulty; }
-    bool TeleportTo(uint32 map, float, float, float, float)
+    bool TeleportTo(uint32 map, float x, float y, float z, float)
     {
         ++TeleportCalls;
-        if (!AcceptTeleport || map != 1)
+        if (!AcceptTeleport || (map != 1 && map != 0 && map != 530))
             return false;
+        TeleportMap = map; TeleportX = x; TeleportY = y; TeleportZ = z;
         Teleport = true; // Test must acknowledge actual arrival separately.
         return true;
     }
@@ -331,14 +405,15 @@ struct Sidecar
 };
 inline Sidecar Cloud;
 #define sToCloud9Sidecar (&Cloud)
-struct MapManager
+struct MapMgr
 {
+    static bool IsValidMapCoord(uint32, float x, float y, float z, float o) { return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && std::isfinite(o); }
     bool Allowed = true;
     uint32 LastMap = 0;
     Map::EnterState PlayerCannotEnter(uint32 map, Player*, bool)
     {
         LastMap = map;
-        return Allowed && map == 389 ? Map::CAN_ENTER : Map::DENIED;
+        return Allowed && (map == 389 || map == 1 || map == 0 || map == 530) ? Map::CAN_ENTER : Map::DENIED;
     }
 };
 struct AreaTriggerTeleport
@@ -346,8 +421,35 @@ struct AreaTriggerTeleport
     uint32 target_mapId = 1;
     float target_X = 1, target_Y = 2, target_Z = 3, target_Orientation = 0;
 };
+inline constexpr uint32 UNIT_NPC_FLAG_INNKEEPER = 128;
+struct CreatureTemplate { uint32 faction = 0, npcflag = UNIT_NPC_FLAG_INNKEEPER; };
+struct CreatureData
+{
+    uint32 spawnId = 0, mapid = 1, id = 1, id2 = 0, id3 = 0, poolId = 0, spawnGroupId = 0,
+           spawnMask = 1, movementType = 0, npcflag = 0, phaseMask = 1;
+    bool dbData = true;
+    float posX = 0, posY = 0, posZ = 0, orientation = 0;
+};
+namespace Acore
+{
+struct GridCoord { uint32 GetId() const { return 0; } };
+inline GridCoord ComputeGridCoord(float, float) { return {}; }
+}
 struct FakeObjectMgr
 {
+    std::map<uint32, CreatureData> Creatures;
+    std::map<uint32, CreatureTemplate> Templates;
+    struct Grid { std::set<uint32> creatures; } Active;
+    auto const& GetAllCreatureData() const { return Creatures; }
+    CreatureData const* GetCreatureData(uint32 spawn) const
+    {
+        auto it = Creatures.find(spawn); return it == Creatures.end() ? nullptr : &it->second;
+    }
+    CreatureTemplate const* GetCreatureTemplate(uint32 id) const
+    {
+        auto it = Templates.find(id); return it == Templates.end() ? nullptr : &it->second;
+    }
+    Grid const& GetGridObjectGuids(uint32, uint32, uint32) const { return Active; }
     bool PortalPresent = true;
     AreaTriggerTeleport Portal;
     AreaTrigger Trigger;
@@ -366,15 +468,18 @@ inline FakeObjectMgr Objects;
 struct MapEntry
 {
     bool Instanced = false;
+    uint32 ExpansionId = 0;
     bool Instanceable() const { return Instanced; }
+    bool IsContinent() const { return !Instanced; }
+    uint32 Expansion() const { return ExpansionId; }
 };
 struct FakeMapStore
 {
-    MapEntry Outdoor, Instance{true};
-    MapEntry const* LookupEntry(uint32 map) const { return map == 1 ? &Outdoor : map == 389 ? &Instance : nullptr; }
+    MapEntry Outdoor, Instance{true}, Outland{false, 1}, Northrend{false, 2};
+    MapEntry const* LookupEntry(uint32 map) const { return map == 0 || map == 1 ? &Outdoor : map == 530 ? &Outland : map == 571 ? &Northrend : map == 389 ? &Instance : nullptr; }
 };
 inline FakeMapStore sMapStore;
-inline MapManager Maps;
+inline MapMgr Maps;
 #define sMapMgr (&Maps)
 namespace PlayerbotAutonomy
 {

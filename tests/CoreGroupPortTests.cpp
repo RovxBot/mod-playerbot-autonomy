@@ -38,6 +38,7 @@ int main()
 {
     RegisterCoreGroupObserver();
     auto& port = CoreGroups();
+    port.ConfigureInnRendezvous(false);
 #if !AUTONOMY_DC_BRIDGE
     auto unavailable = Setup();
     assert(!port.Admission(unavailable).empty());
@@ -456,8 +457,136 @@ int main()
         entering.State = OperationState::Closing;
         assert(!port.PrepareEntryCleanup(entering) && !RealGroupExecutor(port).Cleanup(entering).Clean);
     }
+    // All five may begin on different outdoor maps. Select the same
+    // closest eligible active inn, not the closest hostile or phased spawn.
+    port.ConfigureInnRendezvous(true);
+    sFactionTemplateStore.Data = {{1, {1, true, false, false}},
+                                  {2, {2, false, true, false}},
+                                  {3, {3, false, false, true}},
+                                  {99, {99, false, false, false}}};
+    Objects.Templates = {{1, {1}}, {2, {2}}, {3, {3}}};
+    auto inn = [](uint32 spawn, uint32 faction, float x, uint32 map = 1, uint32 phase = 1)
+    {
+        CreatureData data;
+        data.spawnId = spawn; data.id = faction; data.posX = x; data.mapid = map; data.phaseMask = phase;
+        Objects.Creatures[spawn] = data;
+        Objects.Active.creatures.insert(spawn);
+    };
+    inn(1, 2, 2);         // hostile
+    inn(2, 1, 4, 1, 2);   // wrong phase
+    inn(3, 1, 200);
+    inn(4, 3, 150);       // neutral, nearest shared eligible
+    inn(5, 1, 1, 530);    // different entrance continent
+    inn(6, 1, 10);        // inactive spawn
+    Objects.Active.creatures.erase(6);
+    inn(7, 1, 20);        // pooled
+    Objects.Creatures[7].poolId = 1;
+    auto scattered = [&]()
+    {
+        auto op = Setup();
+        for (auto& item : Players)
+        {
+            auto& p = item.second;
+            p.MapId = p.Id % 2 ? 0 : 530; p.UseCoordinates = true; p.X = 500;
+            p.AtPortal = false;
+        }
+        op.Group = RealGroupExecutor(port).Assemble(op, true).Group;
+        assert(op.Group);
+        op.GroupConfirmed = true;
+        return op;
+    };
+    auto ackInn = [](Player& p)
+    {
+        assert(p.Teleport);
+        p.Teleport = false; p.MapId = p.TeleportMap; p.X = p.TeleportX; p.Y = p.TeleportY; p.Z = p.TeleportZ;
+    };
+    {
+        auto entering = scattered();
+        auto teleports = TeleportCalls, moves = MoveCalls, follows = FollowCalls, packets = EntryCalls;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "dungeon_rendezvous_selected");
+        for (uint32 guid = 1; guid <= 5; ++guid)
+        {
+            auto time = 100 + guid * 3;
+            assert(port.PrepareDungeonEntry(entering, 389, time).Reason == "dungeon_rendezvous_teleport_requested");
+            auto& p = Players.at(guid);
+            assert(p.TeleportMap == 1 && p.TeleportX == 150 && p.TeleportY == 0);
+            assert(port.EntryTransferPending(entering));
+            assert(port.PrepareDungeonEntry(entering, 389, time+1).Reason == "dungeon_entry_waiting_transfer_ack");
+            assert(TeleportCalls == teleports + guid && MoveCalls == moves && FollowCalls == follows && EntryCalls == packets);
+            ackInn(p);
+        }
+        assert(port.PrepareDungeonEntry(entering, 389, 120).Reason == "dungeon_rendezvous_confirmed");
+        for (uint32 guid = 2; guid <= 5; ++guid)
+        {
+            assert(port.PrepareDungeonEntry(entering, 389, 120+guid).Reason == "dungeon_formation_follow_requested");
+            assert(Players.at(guid).Motion.Follow.Target == &Players.at(1));
+            assert(MoveCalls == moves && EntryCalls == packets);
+        }
+        assert(port.PrepareDungeonEntry(entering, 389, 126).Reason == "dungeon_formation_departure_requested");
+        assert(MoveCalls == ++moves && FollowCalls == follows + 4);
+        assert(port.PrepareDungeonEntry(entering, 389, 127).Reason == "dungeon_formation_travelling");
+        // Stop the leader rather than leaving a lagging member behind.
+        Players.at(5).X = 200;
+        auto stops = StopCalls;
+        assert(port.PrepareDungeonEntry(entering, 389, 128).Reason == "dungeon_formation_waiting_party");
+        assert(StopCalls == stops+1 && MoveCalls == moves);
+        Players.at(5).X = 150;
+        assert(port.PrepareDungeonEntry(entering, 389, 136).Reason == "dungeon_formation_departure_requested");
+        assert(MoveCalls == ++moves);
+        for (auto& item : Players) { item.second.X = 0; item.second.AtPortal = true; }
+        assert(port.PrepareDungeonEntry(entering, 389, 137).Reason == "dungeon_rendezvous_entrance_reached");
+        for (auto const& item : Players)
+            assert(item.second.Motion.Type == IDLE_MOTION_TYPE);
+        for (uint32 guid = 1; guid <= 5; ++guid)
+        {
+            assert(port.PrepareDungeonEntry(entering, 389, 137+guid).Reason == "dungeon_entry_portal_requested");
+            assert(LastEntryGuid == guid && EntryCalls == ++packets);
+            ackEntry(guid);
+        }
+        assert(port.PrepareDungeonEntry(entering, 389, 144).State == EntryState::Ready);
+    }
+    // No suitable inn: no world teleport, movement or portal request.
+    {
+        auto entering = scattered();
+        Objects.Active.creatures.clear();
+        port.ConfigureInnRendezvous(true);
+        auto calls = TeleportCalls;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "entry_no_eligible_innkeeper");
+        assert(TeleportCalls == calls && !port.EntryStarted(entering));
+        entering.State = OperationState::Closing;
+        assert(RealGroupExecutor(port).Cleanup(entering).Clean);
+    }
+    // Cancellation during an outstanding outdoor transfer must not disband
+    // before its acknowledgment, nor confuse the receipt with dungeon entry.
+    {
+        Objects.Active.creatures.insert(4);
+        port.ConfigureInnRendezvous(true);
+        auto entering = scattered();
+        auto calls = TeleportCalls;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "dungeon_rendezvous_selected");
+        assert(port.PrepareDungeonEntry(entering, 389, 101).Reason == "dungeon_rendezvous_teleport_requested");
+        entering.State = OperationState::Closing;
+        assert(port.PrepareEntryCleanup(entering) == "entry_waiting_transfer_or_world_ack");
+        assert(!RealGroupExecutor(port).Cleanup(entering).Clean);
+        ackInn(Players.at(1));
+        assert(port.PrepareEntryCleanup(entering) == "" && TeleportCalls == calls+1);
+        assert(RealGroupExecutor(port).Cleanup(entering).Clean);
+    }
+    // Rejected teleport requests are bounded and never trigger a solo departure.
+    {
+        auto entering = scattered();
+        auto calls = TeleportCalls, moves = MoveCalls, follows = FollowCalls;
+        Players.at(1).AcceptTeleport = false;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "dungeon_rendezvous_selected");
+        for (uint64 now : {101u, 106u, 111u})
+            assert(port.PrepareDungeonEntry(entering, 389, now).Reason == "dungeon_rendezvous_teleport_rejected");
+        assert(port.PrepareDungeonEntry(entering, 389, 116).Reason == "entry_rendezvous_retry_budget_exhausted");
+        assert(TeleportCalls == calls+3 && MoveCalls == moves && FollowCalls == follows);
+        entering.State = OperationState::Closing;
+        assert(port.PrepareEntryCleanup(entering) == "" && RealGroupExecutor(port).Cleanup(entering).Clean);
+    }
     std::cout
         << "PASS actual CoreGroupPort.cpp with fake engine APIs: live M1/control/role/level/gear/access/binding gates, "
-           "five members/tank leader, local portal/partial-entry tests, human handoff, instance-safe cleanup; no real core group execution\n";
+           "five members/tank leader, shared inn, formation travel, local portal/partial-entry, human handoff, instance-safe cleanup; no real core group execution\n";
 #endif
 }

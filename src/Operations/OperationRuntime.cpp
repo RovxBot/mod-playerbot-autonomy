@@ -64,6 +64,7 @@ void OperationRuntime::Configure(OperationSettings settings)
         _decision = "core_group_adapter_unavailable";
     }
     Groups().ConfigurePilot(settings.PilotProfile, settings.RealmMaxExpansion);
+    Groups().ConfigureInnRendezvous(settings.InnRendezvous);
     _planIn = _refreshIn = 0;
     if (!_settings.Enabled)
     {
@@ -1226,7 +1227,7 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
         << " operations=" << _operations.size() << " pending_write=" << bool(_pending) << " queries=" << _queries
         << " writes=" << _writes << " failures=" << _failures << " lease_conflicts=" << _conflicts
         << " group_checks=" << _groupCalls << " real_gate=" << _settings.AssembleGroups
-        << " auto_exit=" << _settings.AutoExit << " auto_entry=" << _settings.AutoEntry
+        << " auto_exit=" << _settings.AutoExit << " auto_entry=" << _settings.AutoEntry << " inn_rendezvous=" << _settings.InnRendezvous
         << " trusted_gate=" << _settings.TrustedDungeon << " kill_switch=" << _settings.KillSwitch
         << " pilot_profile=" << _settings.PilotProfile << " pilot_guild=" << _settings.PilotGuild
         << " realm_max_expansion=" << _settings.RealmMaxExpansion

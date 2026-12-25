@@ -200,6 +200,12 @@ int main()
     assert(ActiveRunDeadline(1000, 1000, 600) == 1000);
     assert(ActiveRunDeadline(UINT64_MAX - 5, UINT64_MAX, 600) == UINT64_MAX);
     OperationSettings settings;
+    assert(settings.InnRendezvous && !settings.AutoEntry && settings.AssemblySeconds == 600);
+    auto longAssembly = settings;
+    longAssembly.AssemblySeconds = 1800;
+    assert(longAssembly.Valid());
+    longAssembly.AssemblySeconds = 1801;
+    assert(!longAssembly.Valid());
     assert(!settings.Enabled && !settings.AssembleGroups && !settings.AutoExit && !settings.AutoEntry && settings.Valid());
     settings.AssembleGroups = true;
     assert(!settings.Valid());
