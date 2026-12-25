@@ -3,6 +3,12 @@
 
 #if __has_include("Group.h") && __has_include("TC9Sidecar.h")
 #include "CharacterCache.h"
+#include "CreatureData.h"
+#include "GridDefines.h"
+#include "Log.h"
+#include "ReputationMgr.h"
+#include "TargetedMovementGenerator.h"
+#include "PointMovementGenerator.h"
 #include "DBCStores.h"
 #include "Group.h"
 #include "GroupMgr.h"
@@ -62,14 +68,70 @@ struct ExitEvidence
     uint64 Operation = 0;
     uint32 Map = 0, Instance = 0;
 };
+struct InnPoint
+{
+    uint32 Spawn = 0, Map = 0;
+    float X = 0, Y = 0, Z = 0, Orientation = 0;
+};
 struct EntryEvidence
 {
     ExitEvidence Exit;
     uint32 Trigger = 0, SourceMap = 0;
     std::map<uint32, unsigned> Moves, Requests;
     std::map<uint32, uint64> NextMove, NextRequest;
+    InnPoint Inn;
+    bool Staged = false;
+    std::map<uint32, unsigned> StageRequests, FollowRequests;
+    std::map<uint32, uint64> NextStage, NextFollow;
+    std::set<uint32> FollowIssued;
+    unsigned LeaderMoves = 0;
+    uint64 NextLeader = 0;
 };
 constexpr float LocalEntranceRange = 150.0f;
+constexpr float InnRange = 10.0f, FormationRange = 30.0f;
+bool Outdoor(uint32 map, uint32 expansion)
+{
+    auto const* entry = sMapStore.LookupEntry(map);
+    return entry && entry->IsContinent() && !entry->Instanceable() && entry->Expansion() <= expansion;
+}
+bool FriendlyInn(Player* p, CreatureData const& data, CreatureTemplate const& creature)
+{
+    auto const* inn = sFactionTemplateStore.LookupEntry(creature.faction);
+    auto const* player = p->GetFactionTemplateEntry();
+    if (!inn || !player || !p->InSamePhase(data.phaseMask) ||
+        inn->IsHostileTo(*player) || player->IsHostileTo(*inn))
+        return false;
+    auto const* faction = sFactionStore.LookupEntry(inn->faction);
+    if (faction && faction->CanHaveReputation())
+    {
+        if (p->GetReputationMgr().IsAtWar(faction) || p->GetReputationRank(inn->faction) < REP_NEUTRAL)
+            return false;
+        return true;
+    }
+    return inn->IsFriendlyTo(*player) || player->IsFriendlyTo(*inn) || inn->IsNeutralToAll();
+}
+bool ExactFollow(Player* p, Player* leader)
+{
+    auto* motion = p->GetMotionMaster();
+    return motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == FOLLOW_MOTION_TYPE &&
+           static_cast<FollowMovementGenerator<Player>*>(motion->GetMotionSlot(MOTION_SLOT_ACTIVE))->GetTarget() == leader;
+}
+template<class Trigger>
+bool ExactApproach(Player* p, Trigger const* trigger)
+{
+    if (!trigger || p->GetMapId() != trigger->map)
+        return false;
+    auto* motion = p->GetMotionMaster();
+    float x, y, z;
+    return motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE &&
+           static_cast<PointMovementGenerator<Player>*>(motion->GetMotionSlot(MOTION_SLOT_ACTIVE))->GetDestination(x, y, z) &&
+           x == trigger->x && y == trigger->y && z == trigger->z;
+}
+void StopApproach(Player* p)
+{
+    p->GetMotionMaster()->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE);
+    p->StopMoving();
+}
 bool OnlyRunBinds(Player* p, ExitEvidence const& exit)
 {
     for (uint8 d = 0; d < MAX_DIFFICULTY; ++d)
@@ -88,8 +150,19 @@ class CoreGroupPort final : public GroupPort
 public:
     void ConfigurePilot(uint32 id, uint32 realmExpansion) override
     {
+        if (_realmExpansion != realmExpansion)
+        {
+            _innIndexReady = false;
+            _innSpawns.clear();
+        }
         _pilot = id;
         _realmExpansion = realmExpansion;
+    }
+    void ConfigureInnRendezvous(bool enabled) override
+    {
+        _innRendezvous = enabled;
+        _innIndexReady = false;
+        _innSpawns.clear();
     }
     std::string PilotAdmission(Player* p) const
     {
@@ -289,7 +362,7 @@ public:
                 return false;
             if (p->IsBeingTeleported() || !p->IsInWorld())
             {
-                if (!entry->Requests.count(member.Guid))
+                if (!entry->Requests.count(member.Guid) && (entry->Staged || !entry->StageRequests.count(member.Guid)))
                     return false;
                 pending = true;
             }
@@ -321,48 +394,62 @@ public:
         }
         else
         {
-            // All five must be unbound and already within local approach range
-            // of ONE loaded outdoor entrance. Ambiguous or missing entrances
-            // fail instead of guessing a path, trigger, or dungeon destination.
+            // Prove all five are outside and unbound before selecting either
+            // a shared outdoor inn or the legacy local entrance.
             for (auto const& m : op.Members)
             {
                 auto* p = Find(m.Guid);
                 if (!p->IsAlive() || !p->IsInWorld() || p->IsBeingTeleported() ||
                     p->IsInFlight() || !p->GetMap() || p->GetMap()->IsDungeon() ||
-                    p->GetTransport() || p->GetVehicle() || Bound(p))
+                    p->GetTransport() || p->GetVehicle() || p->IsInCombat() || Bound(p) ||
+                    !Outdoor(p->GetMapId(), _realmExpansion))
                     return fail("entry_initial_member_not_outside_unbound");
             }
-            auto source = sMapStore.LookupEntry(Find(op.Leader)->GetMapId());
-            if (!source || source->Instanceable())
-                return fail("entry_source_not_outdoor_map");
-            for (auto const& portal : sObjectMgr->GetAllAreaTriggerTeleports())
+            if (_innRendezvous)
             {
-                if (portal.second.target_mapId != map || !portal.first)
-                    continue;
-                auto const* trigger = sObjectMgr->GetAreaTrigger(portal.first);
-                if (!trigger || trigger->map != Find(op.Leader)->GetMapId() ||
-                    !std::isfinite(trigger->x) || !std::isfinite(trigger->y) || !std::isfinite(trigger->z))
-                    continue;
-                bool local = true;
-                for (auto const& m : op.Members)
-                {
-                    auto* p = Find(m.Guid);
-                    auto distance = p->GetDistance(trigger->x, trigger->y, trigger->z);
-                    if (p->GetMapId() != trigger->map || !std::isfinite(distance) || distance > LocalEntranceRange)
-                        local = false;
-                }
-                if (!local)
-                    continue;
-                if (entry.Trigger)
-                    return fail("entry_ambiguous_outdoor_portal");
-                entry.Trigger = portal.first;
-                entry.SourceMap = trigger->map;
+                if (!SelectInn(op, map, entry))
+                    return fail("entry_no_eligible_innkeeper");
             }
-            if (!entry.Trigger)
-                return fail("entry_no_local_outdoor_portal");
+            else
+            {
+                auto source = sMapStore.LookupEntry(Find(op.Leader)->GetMapId());
+                if (!source || source->Instanceable())
+                    return fail("entry_source_not_outdoor_map");
+                for (auto const& portal : sObjectMgr->GetAllAreaTriggerTeleports())
+                {
+                    if (portal.second.target_mapId != map || !portal.first)
+                        continue;
+                    auto const* trigger = sObjectMgr->GetAreaTrigger(portal.first);
+                    if (!trigger || trigger->map != Find(op.Leader)->GetMapId() ||
+                        !std::isfinite(trigger->x) || !std::isfinite(trigger->y) || !std::isfinite(trigger->z))
+                        continue;
+                    bool local = true;
+                    for (auto const& m : op.Members)
+                    {
+                        auto* p = Find(m.Guid);
+                        auto distance = p->GetDistance(trigger->x, trigger->y, trigger->z);
+                        if (p->GetMapId() != trigger->map || !std::isfinite(distance) || distance > LocalEntranceRange)
+                            local = false;
+                    }
+                    if (!local)
+                        continue;
+                    if (entry.Trigger)
+                        return fail("entry_ambiguous_outdoor_portal");
+                    entry.Trigger = portal.first;
+                    entry.SourceMap = trigger->map;
+                }
+                if (!entry.Trigger)
+                    return fail("entry_no_local_outdoor_portal");
+            }
             entry.Exit = {op.Id, map, 0};
             if (!SaveEntry(op, entry))
                 return fail("entry_group_ownership_changed");
+            if (entry.Inn.Spawn)
+            {
+                LOG_INFO("module", "autonomy_expedition_rendezvous operation={} guild={} group={} dungeon_map={} trigger={} inn_spawn={} outdoor_map={}",
+                         op.Id, op.Guild, op.Group, map, entry.Trigger, entry.Inn.Spawn, entry.Inn.Map);
+                return wait("dungeon_rendezvous_selected");
+            }
         }
         auto const* trigger = sObjectMgr->GetAreaTrigger(entry.Trigger);
         auto const* portal = sObjectMgr->GetAreaTriggerTeleport(entry.Trigger);
@@ -378,6 +465,9 @@ public:
         if (inside == op.Members.size())
             return {EntryState::Ready, "dungeon_entry_same_instance_confirmed"};
 
+        if (entry.Inn.Spawn && !entry.Staged)
+            return StageAtInn(op, entry, now);
+
         // Validate every outside member before issuing any movement or portal
         // packet. Living, noncombat, actual ordinary admission only.
         bool allAtPortal = true;
@@ -389,11 +479,28 @@ public:
             if (p->GetMap()->IsDungeon())
                 continue;
             auto distance = p->GetDistance(trigger->x, trigger->y, trigger->z);
-            if (p->GetMapId() != entry.SourceMap || !std::isfinite(distance) || distance > LocalEntranceRange)
+            if (p->GetMapId() != entry.SourceMap || !std::isfinite(distance) ||
+                (!entry.Inn.Spawn && distance > LocalEntranceRange))
                 return fail("entry_member_outside_local_approach");
             if (auto reason = PilotAdmission(p); !reason.empty())
                 return fail(reason);
             allAtPortal = allAtPortal && p->IsInAreaTriggerRadius(trigger);
+        }
+        if (entry.Inn.Spawn && !inside)
+        {
+            auto* leader = Find(op.Leader);
+            if (!leader->IsInAreaTriggerRadius(trigger))
+                return TravelTogether(op, entry, trigger, now);
+            // Release only our exact follow/approach motions before ordinary
+            // final portal positioning and leader-first admission.
+            if (!entry.FollowIssued.empty() || (entry.LeaderMoves && ExactApproach(leader, trigger)))
+            {
+                StopEntryMotion(op, entry, trigger);
+                entry.FollowIssued.clear();
+                if (!SaveEntry(op, entry))
+                    return fail("entry_group_ownership_changed");
+                return wait("dungeon_rendezvous_entrance_reached");
+            }
         }
         if (!allAtPortal)
         {
@@ -465,6 +572,8 @@ public:
             return reason;
         if (!SaveEntry(op, *entry))
             return "entry_group_ownership_changed";
+        if (entry->Inn.Spawn)
+            StopEntryMotion(op, *entry, sObjectMgr->GetAreaTrigger(entry->Trigger));
         if (entry->Exit.Instance)
             return PrepareDungeonExit(op, entry->Exit.Map, entry->Exit.Instance);
         // Nobody entered; ObserveEntry has proven everyone outside and unbound.
@@ -645,6 +754,183 @@ public:
     }
 
 private:
+    // Only stable, loaded innkeeper spawns. Exclude wandering, pooled,
+    // inactive-event and ambiguous alternate-template spawns.
+    CreatureTemplate const* InnTemplate(CreatureData const& data, bool requireActive = true) const
+    {
+        if (!data.dbData || data.poolId || data.spawnGroupId || data.id2 || data.id3 ||
+            data.movementType || !(data.spawnMask & 1) || !Outdoor(data.mapid, _realmExpansion) ||
+            !MapMgr::IsValidMapCoord(data.mapid, data.posX, data.posY, data.posZ, data.orientation))
+            return nullptr;
+        auto const* creature = sObjectMgr->GetCreatureTemplate(data.id);
+        if (!creature || !((data.npcflag ? data.npcflag : creature->npcflag) & UNIT_NPC_FLAG_INNKEEPER))
+            return nullptr;
+        if (!requireActive)
+            return creature;
+        auto const& grid = sObjectMgr->GetGridObjectGuids(data.mapid, 0, Acore::ComputeGridCoord(data.posX, data.posY).GetId());
+        return grid.creatures.count(data.spawnId) ? creature : nullptr;
+    }
+    bool InnAllowed(Operation const& op, CreatureData const& data, CreatureTemplate const& creature) const
+    {
+        for (auto const& m : op.Members)
+            if (!FriendlyInn(Find(m.Guid), data, creature))
+                return false;
+        return true;
+    }
+    bool SelectInn(Operation const& op, uint32 map, EntryEvidence& entry)
+    {
+        if (!_innIndexReady)
+        {
+            for (auto const& item : sObjectMgr->GetAllCreatureData())
+                if (InnTemplate(item.second, false))
+                    _innSpawns.push_back(item.first);
+            _innIndexReady = true;
+        }
+        double best = 0;
+        for (auto const& portal : sObjectMgr->GetAllAreaTriggerTeleports())
+        {
+            if (!portal.first || portal.second.target_mapId != map)
+                continue;
+            auto const* trigger = sObjectMgr->GetAreaTrigger(portal.first);
+            if (!trigger || !Outdoor(trigger->map, _realmExpansion) ||
+                !MapMgr::IsValidMapCoord(trigger->map, trigger->x, trigger->y, trigger->z, 0))
+                continue;
+            for (auto spawn : _innSpawns)
+            {
+                auto const* data = sObjectMgr->GetCreatureData(spawn);
+                if (!data || data->mapid != trigger->map)
+                    continue;
+                auto const* creature = InnTemplate(*data);
+                if (!creature || !InnAllowed(op, *data, *creature))
+                    continue;
+                double dx = double(data->posX) - trigger->x, dy = double(data->posY) - trigger->y,
+                       dz = double(data->posZ) - trigger->z;
+                double distance = dx * dx + dy * dy + dz * dz;
+                if (entry.Trigger && (distance > best ||
+                    (distance == best && std::make_pair(portal.first, spawn) >= std::make_pair(entry.Trigger, entry.Inn.Spawn))))
+                    continue;
+                best = distance;
+                entry.Trigger = portal.first;
+                entry.SourceMap = trigger->map;
+                entry.Inn = {spawn, data->mapid, data->posX, data->posY, data->posZ, data->orientation};
+            }
+        }
+        return entry.Inn.Spawn != 0;
+    }
+    EntryResult StageAtInn(Operation const& op, EntryEvidence& entry, uint64 now)
+    {
+        auto const& inn = entry.Inn;
+        auto const* data = sObjectMgr->GetCreatureData(inn.Spawn);
+        auto const* creature = data ? InnTemplate(*data) : nullptr;
+        if (!creature || data->mapid != inn.Map || data->posX != inn.X || data->posY != inn.Y ||
+            data->posZ != inn.Z || data->orientation != inn.Orientation || !InnAllowed(op, *data, *creature))
+            return {EntryState::Failed, "entry_rendezvous_inn_changed"};
+        Player* candidate = nullptr;
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (!p->IsAlive() || p->IsInCombat() || p->IsInFlight() || p->GetTransport() || p->GetVehicle() ||
+                Bound(p) || !Outdoor(p->GetMapId(), _realmExpansion))
+                return {EntryState::Failed, "entry_rendezvous_member_not_safe"};
+            if (auto reason = PilotAdmission(p); !reason.empty())
+                return {EntryState::Failed, reason};
+            if (sMapMgr->PlayerCannotEnter(inn.Map, p, true) != Map::CAN_ENTER)
+                return {EntryState::Failed, "entry_rendezvous_outdoor_access_denied"};
+            float distance = p->GetDistance(inn.X, inn.Y, inn.Z);
+            if (!std::isfinite(distance))
+                return {EntryState::Failed, "entry_rendezvous_invalid_distance"};
+            if (p->GetMapId() != inn.Map || distance > InnRange)
+            {
+                if (!candidate && now >= entry.NextStage[m.Guid])
+                    candidate = p;
+            }
+        }
+        if (!candidate)
+        {
+            for (auto const& m : op.Members)
+            {
+                auto* p = Find(m.Guid);
+                if (p->GetMapId() != inn.Map || p->GetDistance(inn.X, inn.Y, inn.Z) > InnRange)
+                    return {EntryState::Waiting, "dungeon_rendezvous_waiting_arrival"};
+            }
+            entry.Staged = true;
+            if (!SaveEntry(op, entry))
+                return {EntryState::Failed, "entry_group_ownership_changed"};
+            return {EntryState::Waiting, "dungeon_rendezvous_confirmed"};
+        }
+        auto guid = candidate->GetGUID().GetCounter();
+        if (entry.StageRequests[guid] >= 3)
+            return {EntryState::Failed, "entry_rendezvous_retry_budget_exhausted"};
+        ++entry.StageRequests[guid];
+        entry.NextStage[guid] = now + 5;
+        if (!SaveEntry(op, entry))
+            return {EntryState::Failed, "entry_group_ownership_changed"};
+        // Outdoor only; no hearthstone/homebind mutation or instance transfer.
+        return {EntryState::Waiting, candidate->TeleportTo(inn.Map, inn.X, inn.Y, inn.Z, inn.Orientation) ?
+            "dungeon_rendezvous_teleport_requested" : "dungeon_rendezvous_teleport_rejected"};
+    }
+    template<class Trigger>
+    EntryResult TravelTogether(Operation const& op, EntryEvidence& entry, Trigger const* trigger, uint64 now)
+    {
+        auto* leader = Find(op.Leader);
+        bool ready = true;
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (p == leader)
+                continue;
+            float distance = p->GetDistance(leader);
+            ready = ready && std::isfinite(distance) && distance <= FormationRange && ExactFollow(p, leader);
+        }
+        if (!ready && entry.LeaderMoves && ExactApproach(leader, trigger))
+            StopApproach(leader);
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (p == leader || ExactFollow(p, leader))
+                continue;
+            if (now < entry.NextFollow[m.Guid])
+                continue;
+            if (entry.FollowRequests[m.Guid] >= 6)
+                return {EntryState::Failed, "entry_formation_follow_retry_budget_exhausted"};
+            ++entry.FollowRequests[m.Guid];
+            entry.NextFollow[m.Guid] = now + 10;
+            entry.FollowIssued.insert(m.Guid);
+            if (!SaveEntry(op, entry))
+                return {EntryState::Failed, "entry_group_ownership_changed"};
+            p->GetMotionMaster()->MoveFollow(leader, 3.0f + float(m.Guid % 3), 3.14159f);
+            return {EntryState::Waiting, "dungeon_formation_follow_requested"};
+        }
+        if (!ready)
+            return {EntryState::Waiting, "dungeon_formation_waiting_party"};
+        if (entry.LeaderMoves && ExactApproach(leader, trigger) && !leader->IsStopped())
+            return {EntryState::Waiting, "dungeon_formation_travelling"};
+        if (now < entry.NextLeader)
+            return {EntryState::Waiting, "dungeon_formation_waiting_path"};
+        if (entry.LeaderMoves >= 12)
+            return {EntryState::Failed, "entry_formation_path_retry_budget_exhausted"};
+        ++entry.LeaderMoves;
+        entry.NextLeader = now + 10;
+        if (!SaveEntry(op, entry))
+            return {EntryState::Failed, "entry_group_ownership_changed"};
+        leader->GetMotionMaster()->MovePoint(trigger->map, trigger->x, trigger->y, trigger->z,
+                                             FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
+        return {EntryState::Waiting, "dungeon_formation_departure_requested"};
+    }
+    template<class Trigger>
+    void StopEntryMotion(Operation const& op, EntryEvidence const& entry, Trigger const* trigger)
+    {
+        auto* leader = Find(op.Leader);
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (!p->IsInWorld() || p->GetMap()->IsDungeon() || p->IsInCombat())
+                continue;
+            if ((entry.FollowIssued.count(m.Guid) && ExactFollow(p, leader)) ||
+                (((p == leader && entry.LeaderMoves) || entry.Moves.count(m.Guid)) && ExactApproach(p, trigger)))
+                StopApproach(p);
+        }
+    }
     std::optional<EntryEvidence> EntryReceipt(Operation const& op) const
     {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -728,6 +1014,8 @@ private:
         return {};
     }
     uint32 _pilot = 0, _realmExpansion = 0;
+    bool _innRendezvous = true, _innIndexReady = false;
+    std::vector<uint32> _innSpawns;
     mutable std::mutex _mutex;
     std::map<uint32, bool> _tracked;
     std::map<uint32, ExitEvidence> _exits;
