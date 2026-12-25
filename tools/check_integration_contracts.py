@@ -30,6 +30,8 @@ def validate(core: Path, playerbots: Path, dungeon_clear: Path, autonomy: Path) 
     world_script = source(core, "src/server/game/Scripting/ScriptDefines/WorldScript.h")
     core_config = source(core, "src/common/Configuration/Config.h")
     bot_mgr = source(playerbots, "src/Bot/RandomPlayerbotMgr.cpp")
+    holder_cpp = source(playerbots, "src/Bot/PlayerbotMgr.cpp")
+    holder_h = source(playerbots, "src/Bot/PlayerbotMgr.h")
     dc_loader = source(dungeon_clear, "src/mod_dungeon_clear_loader.cpp")
     local_cmake = source(autonomy, "CMakeLists.txt")
     local_loader = source(autonomy, "src/mod_playerbot_autonomy_loader.cpp")
@@ -48,6 +50,29 @@ def validate(core: Path, playerbots: Path, dungeon_clear: Path, autonomy: Path) 
     # Boundary checks only; do not assert future autonomy APIs exist.
     expect("playerbots population manager", bot_mgr, "RandomPlayerbotMgr::ProcessBot")
     expect("playerbots maintenance manager", bot_mgr, "RandomPlayerbotMgr::Refresh")
+    # Cleanup login delegates ingress and materialization to the existing v1
+    # veto. Its request-local authorization assumes exactly this ordering.
+    def ordered(name: str, content: str, *tokens: str) -> None:
+        cursor = 0
+        for token in tokens:
+            pos = content.find(token, cursor)
+            if pos == -1:
+                errors.append(f"{name}: missing/out-of-order token: {token!r}")
+                return
+            cursor = pos + len(token)
+
+    ingress = holder_cpp.partition("void PlayerbotHolder::AddPlayerBot(")[2].partition("void PlayerbotHolder::AbandonPendingLogin(")[0]
+    materialization = holder_cpp.partition("void PlayerbotHolder::HandlePlayerBotLoginCallback(")[2]
+    ordered("cleanup login ingress", ingress,
+            "AutonomyEnrollment::LoginBlocked(playerGuid.GetCounter())", "return;",
+            "botLoading.find(playerGuid) != botLoading.end()", "return;", "botLoading.emplace(playerGuid")
+    ordered("cleanup login materialization", materialization,
+            "AutonomyEnrollment::LoginBlocked(holder.GetGuid().GetCounter())",
+            "AbandonPendingLogin(holder.GetGuid())", "return;", "HandlePlayerLoginFromDB(holder)")
+    expect("cleanup login pending predicate", holder_h,
+           "HasPendingBotLogin(ObjectGuid guid) { return botLoading.find(guid) != botLoading.end(); }")
+    if holder_cpp.count("AutonomyEnrollment::LoginBlocked(") != 2 or holder_cpp.count("botLoading.emplace(") != 1:
+        errors.append("cleanup login: unexpected veto call or pending insertion sites")
     expect("dungeon-clear entry point", dc_loader, "Addmod_dungeon_clearScripts()")
 
     expect("autonomy source registration", local_cmake, "AC_ADD_SCRIPT(")

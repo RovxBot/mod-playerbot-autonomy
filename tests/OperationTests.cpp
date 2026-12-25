@@ -3,6 +3,7 @@
 #include <thread>
 
 #include "Operations/OperationCoordinator.h"
+#include "Operations/RecoveryLoginFence.h"
 #include "Persistence/EnrollmentCache.h"
 using namespace PlayerbotAutonomy;
 
@@ -131,6 +132,23 @@ int main()
     assert(!cache.Reserve(1));
     for (unsigned guid = 1; guid <= 5; ++guid)
         assert(cache.ShouldBlock(guid) && cache.LoginBlocked(guid));
+    RecoveryLoginFence fence;
+    assert(!fence.Allow(1, 100, false));
+    fence.Begin(1, 1, 130);
+    assert(!fence.Allow(2, 100, false) && !fence.Allow(1, 100, true));
+    assert(fence.Allow(1, 100, false));
+    assert(!fence.Allow(1, 100, false));  // one ingress only
+    fence.FinishIssuance();
+    assert(!fence.Allow(2, 101, true) && !fence.Allow(1, 101, false));
+    assert(fence.Allow(1, 129, true));
+    assert(cache.LoginBlocked(1) && cache.ShouldBlock(1) && cache.OperationOwner(1) == 1);
+    assert(!fence.Allow(1, 130, true));  // late holder veto
+    fence.Clear();
+    assert(!fence.Allow(1, 101, true));
+    fence.Begin(1, 2, 160);
+    fence.FinishIssuance();
+    assert(!fence.Allow(2, 131, false) && !fence.Allow(2, 131, true)); // failed issuance
+    fence.Clear();
     cache.ReleaseOperation(2);
     assert(cache.OperationOwner(1) == 1);
     cache.ReleaseOperation(1);

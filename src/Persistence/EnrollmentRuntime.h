@@ -88,6 +88,12 @@ public:
     bool HandoffLogin(uint32 guid);
     void Release(uint32 guid);
     bool LoginBlocked(uint32 guid) const { return _cache.LoginBlocked(guid); }
+    // The ordinary cache veto stays closed. This optional world-thread
+    // authorizer is consulted only by the existing Playerbots login ingress.
+    using RecoveryLoginAuthorizer = bool (*)(uint32);
+    bool RegisterRecoveryLoginAuthorizer(RecoveryLoginAuthorizer authorizer);
+    void UnregisterRecoveryLoginAuthorizer(RecoveryLoginAuthorizer authorizer);
+    bool RecoveryLoginAvailable() const;
     void Start(std::string const& databaseInfo);
     void Update(uint32 diff);
     void Stop();

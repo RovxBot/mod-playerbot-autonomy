@@ -45,8 +45,20 @@ constexpr uint32 QueryTimeout = 30000;
     std::abort();
 }
 
+// Login ingress and async materialization run on the world thread. Other
+// threads never see a recovery grant (including during startup/shutdown).
+thread_local EnrollmentRuntime::RecoveryLoginAuthorizer RecoveryLoginAuthorization = nullptr;
+
 #ifdef AUTONOMY_HAS_MAINTENANCE_V1
-[[maybe_unused]] bool EnrollmentLoginVeto(uint32 guid) { return Runtime().LoginBlocked(guid); }
+[[maybe_unused]] bool EnrollmentLoginVeto(uint32 guid)
+{
+    if (!Runtime().LoginBlocked(guid))
+        return false;
+    // Only operation leases, never enrollment STAGE reservations, may use
+    // this narrow bypass. The underlying cache remains fully protected.
+    return !Runtime().Cache().OperationOwner(guid) || !RecoveryLoginAuthorization ||
+           !RecoveryLoginAuthorization(guid);
+}
 bool MaintenanceProvider(uint32 guid, Playerbots::RoutineMaintenance::Action action)
 {
     auto const& cache = Runtime().Cache();
@@ -94,6 +106,30 @@ void EnrollmentRuntime::Configure(bool enabled)
     _needLoad = true;
     _cursor = 0;
     _attempted = _opened;
+}
+
+bool EnrollmentRuntime::RegisterRecoveryLoginAuthorizer(RecoveryLoginAuthorizer authorizer)
+{
+    if (!authorizer || (RecoveryLoginAuthorization && RecoveryLoginAuthorization != authorizer))
+        return false;
+    RecoveryLoginAuthorization = authorizer;
+    return true;
+}
+
+void EnrollmentRuntime::UnregisterRecoveryLoginAuthorizer(RecoveryLoginAuthorizer authorizer)
+{
+    if (RecoveryLoginAuthorization == authorizer)
+        RecoveryLoginAuthorization = nullptr;
+}
+
+bool EnrollmentRuntime::RecoveryLoginAvailable() const
+{
+#if defined(AUTONOMY_HAS_ENROLLMENT_V1) && defined(AUTONOMY_HAS_MAINTENANCE_V1)
+    return OnWorldThread() && ProtectionAvailable() && RecoveryLoginAuthorization &&
+           Playerbots::AutonomyEnrollment::IsOwner(&EnrollmentLoginVeto);
+#else
+    return false;
+#endif
 }
 
 bool EnrollmentRuntime::ProtectionAvailable() const

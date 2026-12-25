@@ -19,6 +19,13 @@ struct RuntimeGroupFake final : GroupPort
     bool Colocated = false;
     unsigned ExitCalls = 0;
     bool ExitReady = false;
+    uint32 OfflineRecoveryGuid = 0;
+    bool RecoveryCandidate(Operation const& op, uint32 guid) const override
+    {
+        return OfflineRecoveryGuid && OfflineRecoveryGuid == guid &&
+               op.State == OperationState::Closing && op.GroupConfirmed && op.Group == Group.Id &&
+               !ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid));
+    }
     unsigned const* ExecutorStops = nullptr;
     ModuleDatabasePool* Database = nullptr;
     bool DelayCreationSQL = false, DelayDeletionSQL = false;
@@ -537,6 +544,31 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
                 combinedTick();
                 provider.Tick();
                 assert(dungeon.Stops == 1);
+                // Inject a disconnected nonleader after the provider has
+                // stopped; exact holder ingress and callback are simulated.
+                auto member = combined.Operations().begin()->second.Members.back().Guid;
+                assert(member != exactPermit.leader);
+                colocated.OfflineRecoveryGuid = member;
+                FakeOtherPlayers.at(member).Online = false;
+                SimulateFencedLogin = true;
+                auto const loginCalls = FakeLoginCalls;
+                auto const exitCalls = colocated.ExitCalls;
+                for (unsigned n = 0; n < 30 && !FakePendingRecoveryGuid; ++n) combinedTick();
+                assert(FakePendingRecoveryGuid == member && FakeLoginCalls == loginCalls + 1);
+                auto const op = combined.Operations().begin()->second;
+                assert(op.State == OperationState::Closing && Runtime().Cache().OperationOwner(member) == op.Id);
+                assert(Runtime().LoginBlocked(member) && Runtime().Cache().ShouldBlock(member));
+                assert(Playerbots::AutonomyEnrollment::LoginBlocked(exactPermit.leader));
+                // A second request for this GUID sees the holder duplicate
+                // guard; nothing may leave the instance before acknowledgment.
+                sRandomPlayerbotMgr.AddPlayerBot(ObjectGuid::Create<HighGuid::Player>(member), 0);
+                assert(FakeLoginCalls == loginCalls + 1 && colocated.ExitCalls == exitCalls);
+                assert(!Playerbots::AutonomyEnrollment::LoginBlocked(member));
+                FakeOtherPlayers.at(member).Online = true;
+                FakePendingRecoveryGuid = 0;
+                SimulateFencedLogin = false;
+                colocated.OfflineRecoveryGuid = 0;
+                assert(Playerbots::AutonomyEnrollment::LoginBlocked(member));
             }
             else
                 dungeon.State = DcAutonomy::State::Completed;

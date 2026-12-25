@@ -87,7 +87,7 @@ struct Player
     Item* GetItemByPos(uint8, uint8 slot) { return Equipment.at(slot).Present ? &Equipment.at(slot) : nullptr; }
     uint32 Id = 0, Guild = 23, Team = 0, Level = 80, MapId = 0, InstanceId = 0;
     bool Human = false, Self = false, Gm = false, HasAI = true, World = true, Alive = true;
-    bool AcceptTeleport = true;
+    bool AcceptTeleport = true, Online = true;
     bool Combat = false, Teleport = false, Flight = false, Bg = false, Arena = false, Queue = false, Bound = false;
     uint32 BoundMap = 389, BoundInstance = 88;
     Difficulty BoundDifficulty = DUNGEON_DIFFICULTY_NORMAL;
@@ -141,17 +141,18 @@ namespace ObjectAccessor
 inline Player* FindConnectedPlayer(ObjectGuid id)
 {
     auto it = Players.find(id.Id);
-    return it == Players.end() ? nullptr : &it->second;
+    return it == Players.end() || !it->second.Online ? nullptr : &it->second;
 }
 } // namespace ObjectAccessor
 struct CacheEntry
 {
-    uint32 AccountId = 7;
+    uint32 AccountId = 7, GuildId = 23, Team = 0;
     ObjectGuid GroupGuid;
 };
 struct CharacterCache
 {
     std::map<uint32, CacheEntry> Entries;
+    uint32 GetCharacterTeamByGuid(ObjectGuid id) const { return Entries.at(id.Id).Team; }
     CacheEntry* GetCharacterCacheByGuid(ObjectGuid id)
     {
         auto it = Entries.find(id.Id);
@@ -340,6 +341,8 @@ struct EnrollmentCache
 {
     Record Row;
     uint64 Owner = 42;
+    bool IsReady = true;
+    bool Ready() const { return IsReady; }
     Record Get(uint32) const { return Row; }
     uint64 OperationOwner(uint32) const { return Owner; }
 };

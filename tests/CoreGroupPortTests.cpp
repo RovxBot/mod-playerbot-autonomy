@@ -225,6 +225,33 @@ int main()
     run.State = OperationState::Closing;
     assert(port.PrepareDungeonExit(run, 389, 88) == "exit_intent_not_confirmed");
     run.GroupConfirmed = true;
+    // Recovery is allowed only for an offline member of this exact,
+    // locally created, unchanged group with every identity and lease intact.
+    auto& offline = Players.at(5);
+    assert(!port.RecoveryCandidate(run, 5));
+    offline.Online = false;
+    assert(port.RecoveryCandidate(run, 5) && !port.RecoveryCandidate(run, 4));
+    assert(!port.RecoveryCandidate(run, 6));
+    run.GroupConfirmed = false;
+    assert(!port.RecoveryCandidate(run, 5));
+    run.GroupConfirmed = true;
+    Runtime().Cache().Owner = 0;
+    assert(!port.RecoveryCandidate(run, 5));
+    Runtime().Cache().Owner = 42;
+    Cache.Entries.at(5).GuildId = 99;
+    assert(!port.RecoveryCandidate(run, 5));
+    Cache.Entries.at(5).GuildId = 23;
+    Cache.Entries.at(5).Team = 1;
+    assert(!port.RecoveryCandidate(run, 5));
+    Cache.Entries.at(5).Team = 0;
+    Players.at(4).Self = true;
+    assert(!port.RecoveryCandidate(run, 5));
+    Players.at(4).Self = false;
+    Runtime().Cache().IsReady = false;
+    assert(!port.RecoveryCandidate(run, 5));
+    Runtime().Cache().IsReady = true;
+    assert(port.RecoveryCandidate(run, 5));
+    offline.Online = true;
     auto calls = TeleportCalls;
     auto& last = Players.at(5);
     last.Human = true;

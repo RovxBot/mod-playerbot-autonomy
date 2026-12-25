@@ -22,6 +22,9 @@ public:
     virtual GroupEvidence Inspect(std::uint32_t group) const = 0;
     virtual std::uint32_t Create(std::uint32_t leader) = 0;
     virtual bool Add(Operation const& operation, RosterMember const& member) = 0;
+    // Exactly one absent member of the confirmed, locally owned party; all
+    // other identities/leases must still be valid. Missing adapters refuse.
+    virtual bool RecoveryCandidate(Operation const&, std::uint32_t) const { return false; }
     // Called only after the matching trusted executor has acknowledged stop.
     // Empty means every participant is outside and group leave is safe to try.
     virtual std::string PrepareDungeonExit(Operation const&, std::uint32_t, std::uint32_t)

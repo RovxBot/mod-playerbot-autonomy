@@ -1,6 +1,9 @@
 #ifndef AUTONOMY_TEST_CORE_FAKES_H
 #define AUTONOMY_TEST_CORE_FAKES_H
 #include <cstdint>
+#if __has_include("AutonomyEnrollment.h")
+#include "AutonomyEnrollment.h"
+#endif
 #include <functional>
 #include <memory>
 #include <map>
@@ -273,9 +276,14 @@ inline PlayerbotAIConfig sPlayerbotAIConfig;
 inline bool FakePendingLogin = false;
 inline unsigned FakeLogoutCalls = 0;
 inline unsigned FakeLoginCalls = 0;
+inline bool SimulateFencedLogin = false;
+inline uint32 FakePendingRecoveryGuid = 0;
 struct PlayerbotHolder
 {
-    static bool HasPendingBotLogin(ObjectGuid) { return FakePendingLogin; }
+    static bool HasPendingBotLogin(ObjectGuid guid)
+    {
+        return SimulateFencedLogin ? FakePendingRecoveryGuid == guid.Value : FakePendingLogin;
+    }
 };
 struct RandomPlayerbotMgr : PlayerbotHolder
 {
@@ -294,7 +302,23 @@ struct RandomPlayerbotMgr : PlayerbotHolder
         ++FakeLogoutCalls;
         FakePlayer.Online = false;
     }
-    void AddPlayerBot(ObjectGuid, uint32) { ++FakeLoginCalls; }
+    void AddPlayerBot(ObjectGuid guid, uint32 master)
+    {
+        if (SimulateFencedLogin)
+        {
+#ifdef PLAYERBOTS_AUTONOMY_ENROLLMENT_H
+            if (Playerbots::AutonomyEnrollment::LoginBlocked(guid.Value) || FakePendingRecoveryGuid)
+                return;
+            if (master)
+                return;
+            FakePendingRecoveryGuid = guid.Value;
+#else
+            return;
+#endif
+        }
+        (void)guid; (void)master;
+        ++FakeLoginCalls;
+    }
 };
 inline RandomPlayerbotMgr sRandomPlayerbotMgr;
 inline std::string FakeLastError;

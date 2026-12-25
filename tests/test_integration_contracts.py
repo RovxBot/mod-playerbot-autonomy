@@ -36,6 +36,22 @@ class IntegrationContractTests(unittest.TestCase):
                     "RandomPlayerbotMgr::ProcessBot\nRandomPlayerbotMgr::Refresh\n"
                 ),
             }),
+            (self.bots, {
+                "src/Bot/PlayerbotMgr.cpp": (
+                    "void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId) {\n"
+                    "if (AutonomyEnrollment::LoginBlocked(playerGuid.GetCounter())) return;\n"
+                    "if (botLoading.find(playerGuid) != botLoading.end()) return;\n"
+                    "botLoading.emplace(playerGuid, pending); }\n"
+                    "void PlayerbotHolder::AbandonPendingLogin(ObjectGuid guid) {}\n"
+                    "void PlayerbotHolder::HandlePlayerBotLoginCallback(...) {\n"
+                    "if (AutonomyEnrollment::LoginBlocked(holder.GetGuid().GetCounter())) {\n"
+                    "AbandonPendingLogin(holder.GetGuid()); return; }\n"
+                    "botSession->HandlePlayerLoginFromDB(holder); }\n"
+                ),
+                "src/Bot/PlayerbotMgr.h": (
+                    "static bool HasPendingBotLogin(ObjectGuid guid) { return botLoading.find(guid) != botLoading.end(); }"
+                ),
+            }),
             (self.dc, {
                 "src/mod_dungeon_clear_loader.cpp": "void Addmod_dungeon_clearScripts() {}\n",
             }),
@@ -53,6 +69,16 @@ class IntegrationContractTests(unittest.TestCase):
         (self.core / "modules/CMakeLists.txt").write_text("CopyModuleConfig(x)\n", encoding="utf-8")
         problems = validate(self.core, self.bots, self.dc, ROOT)
         self.assertTrue(any("core generated loader" in x for x in problems))
+
+    def test_cleanup_login_order_is_required(self) -> None:
+        path = self.bots / "src/Bot/PlayerbotMgr.cpp"
+        source = path.read_text()
+        path.write_text(source.replace("botSession->HandlePlayerLoginFromDB(holder);", "")
+                        .replace("if (AutonomyEnrollment::LoginBlocked(holder.GetGuid()",
+                                 "botSession->HandlePlayerLoginFromDB(holder); if (AutonomyEnrollment::LoginBlocked(holder.GetGuid()"))
+        self.assertTrue(any("cleanup login materialization" in x for x in validate(self.core, self.bots, self.dc, ROOT)))
+        path.write_text(source.replace("botLoading.find(playerGuid)", "differentPending.find(playerGuid)"))
+        self.assertTrue(any("cleanup login ingress" in x for x in validate(self.core, self.bots, self.dc, ROOT)))
 
     def test_missing_dependency_source_fails(self) -> None:
         (self.bots / "src/Bot/RandomPlayerbotMgr.cpp").unlink()
