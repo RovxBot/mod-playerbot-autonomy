@@ -116,7 +116,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: RovxBot/mod-playerbots
-          ref: 55a50ed29b769423893ead460fcde26782d5934a
+          ref: 7f488145eef6469af9d2dc6d226e59aa0f12d86b
           path: _deps/maintenance
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -183,7 +183,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: RovxBot/mod-playerbots
-          ref: 55a50ed29b769423893ead460fcde26782d5934a
+          ref: 7f488145eef6469af9d2dc6d226e59aa0f12d86b
           path: _deps/playerbots
           persist-credentials: false
           sparse-checkout-cone-mode: false
