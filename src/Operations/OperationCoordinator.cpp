@@ -64,6 +64,7 @@ bool OperationSettings::Valid() const
     return Rules.Valid() && MaxConcurrent >= 1 && MaxConcurrent <= 4 && IntervalMs >= 1000 &&
            IntervalMs <= 60000 && RefreshBudget >= 1 && RefreshBudget <= 16 && TimeoutSeconds >= 30 &&
            TimeoutSeconds <= 600 && LeaseSeconds > TimeoutSeconds && LeaseSeconds <= 900 &&
+           (!AutoEntry || (AutoExit && TrustedDungeon && AssembleGroups)) &&
            MaxReal == 1 && AssemblySeconds >= 30 && AssemblySeconds <= 300 && ProgressSeconds >= 30 &&
            ProgressSeconds <= 1800 && RunSeconds >= ProgressSeconds && RunSeconds <= 7200 &&
            CooldownSeconds >= 30 && CooldownSeconds <= 3600 &&

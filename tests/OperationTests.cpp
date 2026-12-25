@@ -200,7 +200,7 @@ int main()
     assert(ActiveRunDeadline(1000, 1000, 600) == 1000);
     assert(ActiveRunDeadline(UINT64_MAX - 5, UINT64_MAX, 600) == UINT64_MAX);
     OperationSettings settings;
-    assert(!settings.Enabled && !settings.AssembleGroups && !settings.AutoExit && settings.Valid());
+    assert(!settings.Enabled && !settings.AssembleGroups && !settings.AutoExit && !settings.AutoEntry && settings.Valid());
     settings.AssembleGroups = true;
     assert(!settings.Valid());
     settings.PilotProfile = 1;
@@ -215,6 +215,13 @@ int main()
     settings.PilotProfile = 574;
     assert(!settings.Valid());
     settings.PilotProfile = 1;
+    settings.AutoEntry = true;
+    assert(!settings.Valid()); // cannot enter without trusted executor and exit
+    settings.TrustedDungeon = settings.AutoExit = true;
+    assert(settings.Valid());
+    settings.AutoExit = false;
+    assert(!settings.Valid());
+    settings.AutoExit = true;
     settings.Rules.CrossGuild = true;
     assert(!settings.Valid());
     std::cout

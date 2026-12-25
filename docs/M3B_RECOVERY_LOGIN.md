@@ -41,9 +41,7 @@ Observe `autonomy_expedition_cleanup_login` (id, guild, guid, attempt)
 and `autonomy-operation status` (cleanup_login_guid, decision). Pending,
 expired, foreign pending, retry backoff and retry budget decisions indicate
 where cleanup is waiting. The existing stop/exit logs retain the original
-run outcome. Automatic scheduling/entry, partial-entry cleanup without a
-consumed permit, death/stuck recovery and broad Classic/TBC provider
-selection remain outstanding.
+run outcome. The [local portal follow-up](M3B_LOCAL_ENTRY.md) covers ordinary entry and cleanup without a consumed permit when the exact local portal receipt proves the instance. World-scale travel, death/stuck recovery, and broad Classic/TBC provider selection remain outstanding.
 
 Tests: C++17/20 fence and actual CoreGroupPort with fake engine APIs, M1
 provider with pinned v1 header and simulated async ingress, missing-interface

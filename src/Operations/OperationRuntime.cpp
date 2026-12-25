@@ -745,6 +745,31 @@ Operation OperationRuntime::CloseReal(Operation const& current)
         _decision = "cleanup_pending_dungeon_executor_stop";
         return next;
     }
+    // Partial entry has no consumed executor permit. Only a process-local
+    // normal portal receipt can authorize its own exact temporary-instance exit.
+    if (_settings.AutoExit && live.Id && current.State == OperationState::Closing
+#if AUTONOMY_DC_BRIDGE
+        && !(_permit && _permitConsumed && _permit->operation == current.Id)
+#endif
+        && !_restartGroups.count(current.Id))
+    {
+        if (auto reason = Groups().PrepareEntryCleanup(current))
+        {
+            auto outcome = reason->empty() ? "partial_entry_exit_confirmed" : *reason;
+            if (_lastExitOperation != current.Id || _lastExitReason != outcome)
+            {
+                _lastExitOperation = current.Id;
+                _lastExitReason = outcome;
+                LOG_INFO("module", "autonomy_expedition_entry_cleanup id={} guild={} outcome={}",
+                         current.Id, current.Guild, outcome);
+            }
+            if (!reason->empty())
+            {
+                _decision = *reason;
+                return next;
+            }
+        }
+    }
 #if AUTONOMY_DC_BRIDGE
     // Only the exact consumed and quiescent executor permit authorizes
     // evacuation. A recovered group without a process-local receipt is not
@@ -797,6 +822,18 @@ Operation OperationRuntime::CloseReal(Operation const& current)
     }
     return next;
 }
+void OperationRuntime::RecordEntry(Operation const& op, std::string const& reason)
+{
+    _decision = reason;
+    if (_lastEntryOperation != op.Id || _lastEntryReason != reason)
+    {
+        _lastEntryOperation = op.Id;
+        _lastEntryReason = reason;
+        LOG_INFO("module", "autonomy_expedition_entry id={} guild={} group={} outcome={}",
+                 op.Id, op.Guild, op.Group, reason);
+    }
+}
+
 Operation OperationRuntime::AdvanceReal(Operation const& current, bool recovering)
 {
     Operation next = current;
@@ -831,6 +868,15 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
         change(OperationState::Closing, enabled ? "real_operation_timeout" : "real_feature_disabled");
     else if (closing)
         next = CloseReal(current);
+    else if (current.State == OperationState::Assembling && current.GroupConfirmed &&
+             Groups().EntryStarted(current) && (!_settings.AutoEntry || !_settings.TrustedDungeon))
+        change(OperationState::Closing, "dungeon_entry_disabled");
+    else if (current.State == OperationState::Assembling && current.GroupConfirmed &&
+             _now >= current.CreatedAt + _settings.AssemblySeconds)
+        change(OperationState::Closing, "real_assembly_or_colocation_timeout");
+    else if (current.State == OperationState::Assembling && current.GroupConfirmed && _settings.AutoEntry &&
+             ManagedGuilds(current) && Groups().EntryTransferPending(current))
+        RecordEntry(current, "dungeon_entry_waiting_transfer_ack");
     else if (!Validate(current))
         change(OperationState::Closing, "real_participant_or_group_changed");
     else if (current.State == OperationState::Proposed)
@@ -883,9 +929,23 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
                     _decision = "trusted_dungeon_disabled_group_ready";
                 else if (!bridge)
                     _decision = "dungeon_adapter_unavailable";
-                else if (auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _settings.PilotProfile);
-                         profile && group.Map == profile->map && group.Instance)
+                else if (auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _settings.PilotProfile))
                 {
+                    if (_settings.AutoEntry && !(_permit && _permitConsumed && _permit->operation == current.Id))
+                    {
+                        auto entry = Groups().PrepareDungeonEntry(current, profile->map, _now);
+                        RecordEntry(current, entry.Reason);
+                        if (entry.State == EntryState::Failed)
+                        {
+                            change(OperationState::Closing, entry.Reason);
+                            return next;
+                        }
+                        if (entry.State != EntryState::Ready)
+                            return next;
+                        group = Groups().Inspect(current.Group);
+                    }
+                    if (group.Map != profile->map || !group.Instance)
+                        return next;
                     if (!_permit || _permit->operation != current.Id || (!_permitConsumed && _now >= _permit->expires))
                     {
                         DcAutonomy::Permit p;
@@ -1166,11 +1226,12 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
         << " operations=" << _operations.size() << " pending_write=" << bool(_pending) << " queries=" << _queries
         << " writes=" << _writes << " failures=" << _failures << " lease_conflicts=" << _conflicts
         << " group_checks=" << _groupCalls << " real_gate=" << _settings.AssembleGroups
-        << " auto_exit=" << _settings.AutoExit
+        << " auto_exit=" << _settings.AutoExit << " auto_entry=" << _settings.AutoEntry
         << " trusted_gate=" << _settings.TrustedDungeon << " kill_switch=" << _settings.KillSwitch
         << " pilot_profile=" << _settings.PilotProfile << " pilot_guild=" << _settings.PilotGuild
         << " realm_max_expansion=" << _settings.RealmMaxExpansion
         << " last_real_id=" << _lastRealOperation << " last_real_reason=" << _lastRealReason
+        << " last_entry_id=" << _lastEntryOperation << " last_entry_reason=" << _lastEntryReason
         << " cleanup_login_guid=" << _recoveryLogin.Guid()
         << " last_exit_id=" << _lastExitOperation << " last_exit_reason=" << _lastExitReason
         << " recoveries=" << _recoveries << " ticks=" << _ticks << " last_tick_us=" << _lastTickUs

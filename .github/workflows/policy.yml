@@ -246,6 +246,7 @@ jobs:
             modules/CMakeLists.txt
             src/server/game/Scripting/ScriptDefines/WorldScript.h
             src/common/Configuration/Config.h
+            src/server/game/Handlers/MiscHandler.cpp
       - name: Checkout mod-playerbots contract file
         uses: actions/checkout@v4
         with:

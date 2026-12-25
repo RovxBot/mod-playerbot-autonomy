@@ -54,9 +54,7 @@ unavailable, Dungeon Clear stops on the deadline but evacuation waits for
 durable CLOSING and an exact stop receipt. After restart, ownership and permit
 cannot be inferred from a persisted group ID: manual reconciliation remains
 required. The [cleanup-login follow-up](M3B_RECOVERY_LOGIN.md) covers disconnected
-members of exact verified local groups. Failed/partial entry without a
-consumed permit, safe natural death recovery and ordinary entry/travel remain
-open under #30. Broad provider metadata, all managed guilds, simultaneous
+members of exact verified local groups. The [local portal follow-up](M3B_LOCAL_ENTRY.md) covers ordinary entry and receipt-backed partial-entry cleanup. Safe natural death recovery and world-scale travel remain open under #30. Broad provider metadata, all managed guilds, simultaneous
 operations and per-map selection/backoff remain open under #34.
 
 Core source inspected at `0554bcdd664ff6d85291ca2a10fd31d3e37e89e6`:

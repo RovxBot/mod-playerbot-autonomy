@@ -72,12 +72,16 @@ PlayerbotAutonomy.Operations.DryRun = 1
 # Only dedicated, persistent managed bots; no existing bindings/difficulty changes.
 PlayerbotAutonomy.Operations.AssembleGroups = 0
 # Optional companion v2 provider; also needs DungeonClear.Autonomy.Enable=1.
-# Ragefire Chasm normal only. Eligible/co-located group; NO travel/entry.
+# Ragefire Chasm normal only. Eligible/co-located group; optional local entry below.
 PlayerbotAutonomy.Operations.TrustedDungeon = 0
 # Opt-in exit of a confirmed owned dungeon party after exact executor stop.
 # Includes narrowly authorized cleanup login for a disconnected leased member.
 # Keep enabled while draining operations; never teleports into an instance.
 PlayerbotAutonomy.Operations.AutoExit = 0
+# Walk to the verified normal entrance from nearby terrain and use the normal
+# area-trigger handler. Requires AssembleGroups, TrustedDungeon and AutoExit.
+# No cross-continent travel or direct teleport into a dungeon.
+PlayerbotAutonomy.Operations.AutoEntry = 0
 # Explicit profile opt-in: 0 disabled, 1 RFC profile v1 (map 389 normal).
 # Required for real assembly. Unknown profiles are refused. No free progression.
 PlayerbotAutonomy.Operations.PilotProfile = 0
