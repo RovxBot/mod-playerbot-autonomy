@@ -63,6 +63,8 @@ private:
 #endif
     std::thread::id _owner;
     std::map<uint32, RosterMember> _roster;
+    std::map<uint32, uint32> _lastCatalogMapByGuild;
+    std::map<uint32, uint64> _catalogMapCooldown;
     std::map<uint64, Operation> _operations;
     std::optional<Operation> _pending, _before;
     std::optional<QueryCallback> _query;
@@ -81,6 +83,7 @@ private:
     bool _refreshSafe = false;
     bool _refreshOverflow = false;
     bool _planTurn = false;
+    bool _catalogLogged = false;
     std::set<uint32> _completeGuilds;
     std::string _decision = "disabled";
     uint64 _lastRealOperation = 0;

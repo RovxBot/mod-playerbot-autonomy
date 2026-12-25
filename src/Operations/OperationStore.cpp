@@ -18,6 +18,7 @@ void OperationConnection::DoPrepareStatements()
     PrepareStatement(OpLoad, OperationSql::Load, CONNECTION_BOTH);
     PrepareStatement(OpRecoverPage, OperationSql::RecoverPage, CONNECTION_BOTH);
     PrepareStatement(OpExecution, OperationSql::Execution, CONNECTION_BOTH);
+    PrepareStatement(OpRoute, OperationSql::Route, CONNECTION_BOTH);
     PrepareStatement(OpGroupSnapshot, OperationSql::GroupSnapshot, CONNECTION_BOTH);
     PrepareStatement(OpGroupAbsent, OperationSql::GroupAbsent, CONNECTION_BOTH);
 }
@@ -109,6 +110,17 @@ TransactionCallback OperationStore::Save(Operation const& m, Operation const* be
     execution->SetData(5, uint32(m.Succeeded));
     execution->SetData(6, uint32(m.GroupConfirmed));
     transaction->Append(execution);
+    if (!before)
+    {
+        auto* route = Statement(OpRoute);
+        route->SetData(0, m.Id);
+        route->SetData(1, m.Route.Version);
+        route->SetData(2, m.Route.Profile);
+        route->SetData(3, m.Route.Map);
+        route->SetData(4, m.Route.RealmExpansion);
+        route->SetData(5, m.Route.RequiredEncounters);
+        transaction->Append(route);
+    }
     for (uint32 i = 0; i < m.Members.size(); ++i)
     {
         auto const& member = m.Members[i];
@@ -190,6 +202,13 @@ bool OperationStore::Decode(PreparedQueryResult result, Operation& m, uint64& le
         if (m.GroupConfirmed && !m.Group) return false;
         if (m.Group && (m.Execution != ExecutionMode::RealGroup || !m.CreationFenced)) return false;
     }
+    if (f[26].IsNull() || f[26].Get<uint64>() != m.Id)
+        return false;
+    m.Route = {f[27].Get<uint32>(), f[28].Get<uint32>(), f[29].Get<uint32>(),
+               f[30].Get<uint32>(), f[31].Get<uint32>()};
+    if ((!m.Route.Empty() && !m.Route.Valid()) ||
+        (m.Execution == ExecutionMode::Simulated && !m.Route.Empty()))
+        return false;
     do
     {
         f = result->Fetch();

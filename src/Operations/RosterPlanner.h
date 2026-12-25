@@ -1,6 +1,7 @@
 #ifndef PLAYERBOT_AUTONOMY_ROSTER_PLANNER_H
 #define PLAYERBOT_AUTONOMY_ROSTER_PLANNER_H
 
+#include "DungeonChoice.h"
 #include <cstdint>
 #include <map>
 #include <string>
@@ -41,6 +42,8 @@ struct RosterRules
 struct PartyPlan
 {
     std::uint32_t Guild = 0, Faction = 2, Leader = 0;
+    DungeonChoice Route;
+    std::uint32_t CatalogCursor = 0;
     std::vector<RosterMember> Members;
     std::map<std::string, std::uint32_t> Rejections;
     std::string Reason;

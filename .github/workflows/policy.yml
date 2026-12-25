@@ -70,12 +70,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: RovxBot/mod-dungeon-clear
-          ref: a6627e6ad05445737090b41618346088e8637e1d
+          ref: 0b7fa1c33d235b27c0dd039dd9f76ac0980b808e
           path: _deps/dungeon-clear
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             src/Integration/DcAutonomyApi.h
+            src/Integration/DcAutonomyCatalog.h
             src/Integration/DcAutonomyPilot.h
       - name: Test real group executor and core adapter
         # Real group and core-adapter tests execute production code with fakes;
@@ -203,12 +204,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: RovxBot/mod-dungeon-clear
-          ref: a6627e6ad05445737090b41618346088e8637e1d
+          ref: 0b7fa1c33d235b27c0dd039dd9f76ac0980b808e
           path: _deps/dungeon-clear
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             src/Integration/DcAutonomyApi.h
+            src/Integration/DcAutonomyCatalog.h
             src/Integration/DcAutonomyController.h
             src/Integration/DcAutonomyPilot.h
       - name: Execute production SQL against disposable fixtures
@@ -263,7 +265,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: RovxBot/mod-dungeon-clear
-          ref: a6627e6ad05445737090b41618346088e8637e1d
+          ref: 0b7fa1c33d235b27c0dd039dd9f76ac0980b808e
           path: _deps/dungeon-clear
           persist-credentials: false
           sparse-checkout-cone-mode: false

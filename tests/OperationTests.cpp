@@ -3,6 +3,7 @@
 #include <thread>
 
 #include "Operations/OperationCoordinator.h"
+#include "Operations/DungeonSelection.h"
 #include "Operations/RecoveryLoginFence.h"
 #include "Persistence/EnrollmentCache.h"
 using namespace PlayerbotAutonomy;
@@ -230,6 +231,55 @@ int main()
     settings.AutoExit = true;
     settings.Rules.CrossGuild = true;
     assert(!settings.Valid());
+    // Catalog mode intentionally ignores pilot guild/profile, but cannot
+    // enable without autonomous entry/exit, trusted execution and same guilds.
+    auto catalogSettings = OperationSettings{};
+    catalogSettings.CatalogDungeons = true;
+    assert(!catalogSettings.Valid());
+    catalogSettings.AssembleGroups = catalogSettings.TrustedDungeon = catalogSettings.AutoEntry =
+        catalogSettings.AutoExit = true;
+    catalogSettings.RealmMaxExpansion = 1;
+    assert(catalogSettings.Valid());
+    catalogSettings.RealmMaxExpansion = 2;
+    assert(!catalogSettings.Valid());
+    catalogSettings.RealmMaxExpansion = 1;
+    catalogSettings.Rules.CrossGuild = true;
+    assert(!catalogSettings.Valid());
+    std::vector<DungeonCandidate> catalog{{{2,36,36,1,3},24,0}, {{2,543,543,1,0x80000000u},62,0},
+                                          {{2,574,574,2,7},70,0}};
+    auto bots = Party();
+    for (auto& m : bots) { m.Level = 70; m.EquippedItemLevel = 100; }
+    auto access = [](RosterMember const&, DungeonChoice const&) { return true; };
+    auto firstMap = PlanCatalogParty(bots, RosterRules{}, catalog, 23, 0, 100, 0, {}, access);
+    assert(firstMap.Complete() && firstMap.Route.Map == 36);
+    auto nextMap = PlanCatalogParty(bots, RosterRules{}, catalog, 23, 0, 100, 36, {}, access);
+    assert(nextMap.Complete() && nextMap.Route.Map == 543 && nextMap.Route.RequiredEncounters == 0x80000000u);
+    auto cooldown = PlanCatalogParty(bots, RosterRules{}, catalog, 23, 0, 100, 36, {{543,101}}, access);
+    assert(cooldown.Complete() && cooldown.Route.Map == 36);
+    auto allowed = PlanCatalogParty(bots, RosterRules{}, catalog, 23, 0, 100, 0, {},
+                    [](auto const&, auto const& route) { return route.Map != 36; });
+    assert(allowed.Complete() && allowed.Route.Map == 543);
+    for (auto& m : bots) m.Guild = 24;
+    assert(!PlanCatalogParty(bots, RosterRules{}, catalog, 23, 0, 100, 0, {}, access).Complete());
+    auto another = PlanCatalogParty(bots, RosterRules{}, catalog, 24, 0, 100, 0, {}, access);
+    assert(another.Complete() && another.Guild == 24);
+    for (auto& m : bots) m.Level = 40;
+    assert(PlanCatalogParty(bots, RosterRules{}, catalog, 24, 0, 100, 36, {}, access).Route.Map == 36);
+    auto replacement = bots.back(); replacement.Guid = 99; replacement.Account = 199; bots.push_back(replacement);
+    auto substitute = PlanCatalogParty(bots, RosterRules{}, catalog, 24, 0, 100, 0, {},
+                    [](auto const& m, auto const&) { return m.Guid != 5; });
+    assert(substitute.Complete());
+    for (auto const& m : substitute.Members) assert(m.Guid != 5);
+    std::vector<DungeonCandidate> many;
+    for (uint32_t map=1; map<=40; ++map)
+        many.push_back({{2,map,map,1,1},20,0});
+    unsigned probes = 0;
+    auto denied = PlanCatalogParty(bots, RosterRules{}, many, 24, 0, 100, 0, {},
+                    [&](auto const&, auto const&) { ++probes; return false; });
+    assert(!denied.Complete() && probes <= 30 && denied.CatalogCursor);
+    auto same = Operation{}; auto changed = same;
+    same.Route = firstMap.Route; changed.Route = nextMap.Route;
+    assert(!SameOperation(same,changed));
     std::cout
         << "PASS roles, exclusions, deterministic party planning, bounded load, atomic M1 leases, lifecycle/cleanup\n";
 }

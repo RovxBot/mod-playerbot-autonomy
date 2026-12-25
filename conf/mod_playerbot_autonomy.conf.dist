@@ -72,7 +72,7 @@ PlayerbotAutonomy.Operations.DryRun = 1
 # Only dedicated, persistent managed bots; no existing bindings/difficulty changes.
 PlayerbotAutonomy.Operations.AssembleGroups = 0
 # Optional companion v2 provider; also needs DungeonClear.Autonomy.Enable=1.
-# Ragefire Chasm normal only. Eligible group; optional autonomous outdoor rendezvous and entry below.
+# Legacy RFC pilot, or versioned normal Classic/TBC catalog if explicitly enabled below.
 PlayerbotAutonomy.Operations.TrustedDungeon = 0
 # Opt-in exit of a confirmed owned dungeon party after exact executor stop.
 # Includes narrowly authorized cleanup login for a disconnected leased member.
@@ -85,10 +85,14 @@ PlayerbotAutonomy.Operations.AutoEntry = 0
 # With AutoEntry enabled, rendezvous at the nearest eligible outdoor innkeeper
 # before moving as a party. Disable to retain the former 150-yard local approach.
 PlayerbotAutonomy.Operations.InnRendezvous = 1
-# Explicit profile opt-in: 0 disabled, 1 RFC profile v1 (map 389 normal).
-# Required for real assembly. Unknown profiles are refused. No free progression.
+# Opt-in catalog selection across existing verified MANAGED guilds.
+# Requires AssembleGroups, TrustedDungeon, AutoEntry and AutoExit plus the
+# compatible catalog provider. Still one global real operation; no cross-guild parties.
+PlayerbotAutonomy.Operations.CatalogDungeons = 0
+# Legacy pilot only: 0 disabled, 1 RFC profile v1 (map 389 normal).
+# CatalogDungeons=1 ignores these two pilot-only settings.
 PlayerbotAutonomy.Operations.PilotProfile = 0
-# Exactly one existing verified MANAGED guild ID. Zero refuses real admission.
+# Exactly one verified MANAGED guild ID for legacy pilot; zero refuses admission.
 PlayerbotAutonomy.Operations.PilotGuild = 0
 # Additional conservative progression ceiling: 0 Classic, 1 TBC. Higher values
 # are refused for real groups. Must match DungeonClear.Autonomy.MaxExpansion.
@@ -97,7 +101,7 @@ PlayerbotAutonomy.Operations.PilotGuild = 0
 PlayerbotAutonomy.Operations.RealmMaxExpansion = 0
 # Independent runtime kill switch. Stops admission and reconciles existing work.
 PlayerbotAutonomy.Operations.KillSwitch = 0
-# Pilot supports exactly one real operation. Invalid values fail closed.
+# Provider supports exactly one real operation. Invalid values fail closed.
 PlayerbotAutonomy.Operations.MaxReal = 1
 # 30..1800 seconds, includes durable assembly, inn rendezvous and approach.
 # Existing explicit configuration values remain authoritative.
@@ -108,6 +112,9 @@ PlayerbotAutonomy.Operations.RunSeconds = 3600
 # No automatic retries of a creation or accepted launch. New operations wait
 # 30..3600 seconds after confirmed cleanup. Pending cleanup retains ownership.
 PlayerbotAutonomy.Operations.CooldownSeconds = 300
+# Catalog maps additionally cool down across guilds after confirmed terminal
+# cleanup (0 disables, max 7200). The general operation cooldown still applies.
+PlayerbotAutonomy.Operations.MapCooldownSeconds = 900
 PlayerbotAutonomy.Operations.CrossGuild = 0
 # 1..4 concurrent simulations. At most one SQL action is scheduled per tick.
 PlayerbotAutonomy.Operations.MaxConcurrent = 1
