@@ -23,6 +23,14 @@
 
 namespace PlayerbotAutonomy
 {
+namespace
+{
+thread_local OperationRuntime* RecoveryLoginOwner = nullptr;
+bool AuthorizeOperationRecoveryLogin(uint32 guid)
+{
+    return RecoveryLoginOwner && RecoveryLoginOwner->AuthorizeRecoveryLogin(guid);
+}
+}
 #if AUTONOMY_DC_BRIDGE
 namespace
 {
@@ -43,6 +51,8 @@ OperationRuntime& Operations()
 void OperationRuntime::Configure(OperationSettings settings)
 {
     _settings = settings;
+    if (!settings.AutoExit || !settings.Valid())
+        _recoveryLogin.Clear();
     if (!settings.Valid())
     {
         _settings.Enabled = false;
@@ -68,6 +78,9 @@ void OperationRuntime::Start(std::string const& info)
     _owner = std::this_thread::get_id();
     _now = _clock ? _clock() : static_cast<uint64>(std::time(nullptr));
     _elapsedMs = 0;
+    if ((!RecoveryLoginOwner || RecoveryLoginOwner == this) &&
+        Runtime().RegisterRecoveryLoginAuthorizer(&AuthorizeOperationRecoveryLogin))
+        RecoveryLoginOwner = this;
 #if AUTONOMY_DC_BRIDGE
     _providerIdentity = _ids();
     if (!_providerIdentity) _providerIdentity = 1;
@@ -440,6 +453,12 @@ void OperationRuntime::Read(uint64 id)
             }
             if (Terminal(durable.State))
             {
+                if (_recoveryLoginOperation == id)
+                {
+                    _recoveryLogin.Clear();
+                    _recoveryLoginAttempts.clear();
+                    _recoveryLoginOperation = 0;
+                }
                 Runtime().Cache().ReleaseOperation(id);
                 _createdGroups.erase(id);
                 _groupProofReady.erase(id);
@@ -577,6 +596,85 @@ bool OperationRuntime::Authorize(DcAutonomy::Permit const& p, bool consume)
     return true;
 }
 #endif
+bool OperationRuntime::AuthorizeRecoveryLogin(uint32 guid)
+{
+    if (!OnWorldThread() || !_opened || !_settings.AutoExit || !Runtime().RecoveryLoginAvailable() ||
+        !_recoveryLogin.Operation() || guid != _recoveryLogin.Guid())
+        return false;
+    auto const now = std::max(_now, _clock ? _clock() : static_cast<uint64>(std::time(nullptr)));
+    if (_recoveryLogin.Expired(now))
+        return false;
+    auto it = _operations.find(_recoveryLogin.Operation());
+    if (it == _operations.end() || it->second.State != OperationState::Closing ||
+        _restartGroups.count(it->first) || !ManagedGuilds(it->second, true) ||
+        !Groups().RecoveryCandidate(it->second, guid))
+        return false;
+    auto object = ObjectGuid::Create<HighGuid::Player>(guid);
+    return _recoveryLogin.Allow(guid, now, PlayerbotHolder::HasPendingBotLogin(object));
+}
+
+bool OperationRuntime::RecoverOfflineMember(Operation const& op)
+{
+    if (!_settings.AutoExit || RecoveryLoginOwner != this || !Runtime().RecoveryLoginAvailable() ||
+        op.State != OperationState::Closing || !op.GroupConfirmed || _restartGroups.count(op.Id))
+        return false;
+    if (_recoveryLoginOperation != op.Id)
+    {
+        _recoveryLogin.Clear();
+        _recoveryLoginAttempts.clear();
+        _recoveryLoginOperation = op.Id;
+    }
+    if (auto guid = _recoveryLogin.Guid())
+    {
+        // Never supersede an outstanding SQL login. After expiry the
+        // materialization veto refuses it; the holder owns its disposal.
+        auto object = ObjectGuid::Create<HighGuid::Player>(guid);
+        if (PlayerbotHolder::HasPendingBotLogin(object))
+        {
+            _decision = _recoveryLogin.Expired(_now) ? "cleanup_login_expired_waiting_holder" : "cleanup_login_pending";
+            return true;
+        }
+        if (!_recoveryLogin.Expired(_now) && Groups().RecoveryCandidate(op, guid))
+        {
+            _decision = "cleanup_login_retry_backoff";
+            return true;
+        }
+        _recoveryLogin.Clear();
+    }
+    bool exhausted = false;
+    for (auto const& member : op.Members)
+    {
+        if (!Groups().RecoveryCandidate(op, member.Guid))
+            continue;
+        auto object = ObjectGuid::Create<HighGuid::Player>(member.Guid);
+        if (PlayerbotHolder::HasPendingBotLogin(object))
+        {
+            // Cannot authorize a request that we did not initiate.
+            _decision = "cleanup_waiting_foreign_pending_login";
+            return true;
+        }
+        auto& attempts = _recoveryLoginAttempts[member.Guid];
+        if (attempts >= 3)
+        {
+            exhausted = true;
+            continue;
+        }
+        ++attempts;
+        _recoveryLogin.Begin(op.Id, member.Guid, _now + 30);
+        // Single synchronous ingress on the world thread, masterAccountId=0.
+        // The existing holder checks the veto before creating botLoading.
+        sRandomPlayerbotMgr.AddPlayerBot(object, 0);
+        _recoveryLogin.FinishIssuance();
+        LOG_INFO("module", "autonomy_expedition_cleanup_login id={} guild={} guid={} attempt={}",
+                 op.Id, op.Guild, member.Guid, attempts);
+        _decision = "cleanup_login_requested";
+        return true;
+    }
+    if (exhausted)
+        _decision = "cleanup_login_retry_budget_exhausted";
+    return exhausted;
+}
+
 Operation OperationRuntime::CloseReal(Operation const& current)
 {
     Operation next = current;
@@ -593,17 +691,14 @@ Operation OperationRuntime::CloseReal(Operation const& current)
         next.Reason = "reconcile_local_core_group_receipt";
         return next;
     }
+    bool stopped = true;
 #if AUTONOMY_DC_BRIDGE
     if (_permit && _permit->operation == current.Id && _permitConsumed)
     {
         auto* bridge = DcAutonomy::GetExecutor();
         if (bridge)
             _lastDungeonStatus = bridge->stop(*_permit);
-        if (!bridge || !DcAutonomy::Matches(_lastDungeonStatus, *_permit) || !_lastDungeonStatus.quiescent)
-        {
-            _decision = "cleanup_pending_dungeon_executor_stop";
-            return next;
-        }
+        stopped = bridge && DcAutonomy::Matches(_lastDungeonStatus, *_permit) && _lastDungeonStatus.quiescent;
     }
 #endif
     auto live = Groups().Inspect(current.Group);
@@ -629,6 +724,25 @@ Operation OperationRuntime::CloseReal(Operation const& current)
             ReadGroup(current, false);
         else
             _decision = "manual_core_creation_not_confirmed_before_group_loss";
+        return next;
+    }
+    // A disconnected leader can prevent the stop receipt itself. Re-login
+    // is permitted only with durable CLOSING, all leases and local ownership;
+    // no executor can resume because its authorization also rejects CLOSING.
+    if (live.Id && current.GroupConfirmed && _settings.AutoExit)
+    {
+        if (current.State != OperationState::Closing && !stopped)
+        {
+            next.State = OperationState::Closing;
+            next.Reason = "reconcile_executor_stop";
+            return next;
+        }
+        if (RecoverOfflineMember(current))
+            return next;
+    }
+    if (!stopped)
+    {
+        _decision = "cleanup_pending_dungeon_executor_stop";
         return next;
     }
 #if AUTONOMY_DC_BRIDGE
@@ -1002,6 +1116,14 @@ void OperationRuntime::Stop()
         return;
     // Drain already queued SQL. Unacknowledged intents are recovered next boot;
     // shutdown never waits synchronously for a newly requested game mutation.
+    _recoveryLogin.Clear();
+    _recoveryLoginAttempts.clear();
+    _recoveryLoginOperation = 0;
+    if (RecoveryLoginOwner == this)
+    {
+        RecoveryLoginOwner = nullptr;
+        Runtime().UnregisterRecoveryLoginAuthorizer(&AuthorizeOperationRecoveryLogin);
+    }
     _query.reset();
     _transaction.reset();
     _store.Close();
@@ -1049,6 +1171,7 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
         << " pilot_profile=" << _settings.PilotProfile << " pilot_guild=" << _settings.PilotGuild
         << " realm_max_expansion=" << _settings.RealmMaxExpansion
         << " last_real_id=" << _lastRealOperation << " last_real_reason=" << _lastRealReason
+        << " cleanup_login_guid=" << _recoveryLogin.Guid()
         << " last_exit_id=" << _lastExitOperation << " last_exit_reason=" << _lastExitReason
         << " recoveries=" << _recoveries << " ticks=" << _ticks << " last_tick_us=" << _lastTickUs
         << " max_tick_us=" << _maxTickUs << " decision=" << _decision;

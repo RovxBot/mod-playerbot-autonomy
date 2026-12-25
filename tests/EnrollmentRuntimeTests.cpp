@@ -3,6 +3,9 @@
 #include "RoutineMaintenancePolicy.h"
 #define TEST_MAINTENANCE_PRESENT 1
 #endif
+#if __has_include("AutonomyEnrollment.h")
+#include "AutonomyEnrollment.h"
+#endif
 #include <cassert>
 #include <iostream>
 #include <tuple>
@@ -47,6 +50,10 @@ void AssertFailsClosed(Callback callback)
 #endif
 #ifdef TEST_MAINTENANCE_PRESENT
 bool CompetingProvider(std::uint32_t, Maintenance::Action) { return false; }
+#ifdef PLAYERBOTS_AUTONOMY_ENROLLMENT_H
+bool RecoveryAuthorize42(std::uint32_t guid) { return guid == 42; }
+bool ConflictingAuthorizer(std::uint32_t) { return true; }
+#endif
 #endif
 EnrollmentRecord durable{42, 7, 0, 0, EnrollmentState::Absent, true, true};
 std::unordered_map<std::string, std::vector<Field>> receipts;
@@ -486,6 +493,9 @@ int main()
     FakePlayer.Online = false;
     assert(runtime.Reserve(42));
     assert(!runtime.Reserve(42) && runtime.LoginBlocked(42) && runtime.Cache().ShouldBlock(42));
+    assert(runtime.RegisterRecoveryLoginAuthorizer(&RecoveryAuthorize42));
+    assert(Playerbots::AutonomyEnrollment::LoginBlocked(42)); // enrollment reservation, not a lease
+    runtime.UnregisterRecoveryLoginAuthorizer(&RecoveryAuthorize42);
     FakePendingLogin = true;
     assert(!runtime.PrepareOffline(42));
     FakePendingLogin = false;
@@ -587,6 +597,24 @@ int main()
     assert(runtime.Submit(Request(EnrollmentRequest::ConfirmAfterGuildJoin, 1, '2')));
     Pump();
     assert(durable.State == EnrollmentState::Persistent);
+#ifdef PLAYERBOTS_AUTONOMY_ENROLLMENT_H
+    assert(runtime.Cache().AcquireOperation(991, {42}));
+    assert(Playerbots::AutonomyEnrollment::LoginBlocked(42));
+    assert(runtime.RegisterRecoveryLoginAuthorizer(&RecoveryAuthorize42));
+    assert(runtime.RecoveryLoginAvailable());
+    assert(!runtime.RegisterRecoveryLoginAuthorizer(&ConflictingAuthorizer));
+    assert(!Playerbots::AutonomyEnrollment::LoginBlocked(42));
+    assert(runtime.LoginBlocked(42) && runtime.Cache().ShouldBlock(42));
+    assert(Maintenance::ShouldBlockRoutineMaintenance(42, Maintenance::Action::Randomize));
+    std::thread unrelated([&] { assert(Playerbots::AutonomyEnrollment::LoginBlocked(42)); });
+    unrelated.join();
+    runtime.UnregisterRecoveryLoginAuthorizer(&ConflictingAuthorizer);
+    assert(!Playerbots::AutonomyEnrollment::LoginBlocked(42));
+    runtime.UnregisterRecoveryLoginAuthorizer(&RecoveryAuthorize42);
+    assert(Playerbots::AutonomyEnrollment::LoginBlocked(42));
+    runtime.Cache().ReleaseOperation(991);
+    assert(!Playerbots::AutonomyEnrollment::LoginBlocked(42));
+#endif
     FakePlayer.Guild = 0;
     runtime.Configure(false);
     Pump();

@@ -75,6 +75,7 @@ PlayerbotAutonomy.Operations.AssembleGroups = 0
 # Ragefire Chasm normal only. Eligible/co-located group; NO travel/entry.
 PlayerbotAutonomy.Operations.TrustedDungeon = 0
 # Opt-in exit of a confirmed owned dungeon party after exact executor stop.
+# Includes narrowly authorized cleanup login for a disconnected leased member.
 # Keep enabled while draining operations; never teleports into an instance.
 PlayerbotAutonomy.Operations.AutoExit = 0
 # Explicit profile opt-in: 0 disabled, 1 RFC profile v1 (map 389 normal).

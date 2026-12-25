@@ -8,6 +8,7 @@
 #include "OperationStore.h"
 #include "RealGroupExecutor.h"
 #include "DungeonBridge.h"
+#include "RecoveryLoginFence.h"
 namespace PlayerbotAutonomy
 {
 class OperationRuntime
@@ -23,6 +24,7 @@ public:
     RosterMember Observe(uint32 guid, uint32 guild, bool managed) const;
     std::map<uint64, Operation> const& Operations() const { return _operations; }
     uint64 ScheduledJobs() const { return _queries + _writes; }
+    bool AuthorizeRecoveryLogin(uint32 guid);
 #if AUTONOMY_DC_BRIDGE
     bool Authorize(DcAutonomy::Permit const& permit, bool consume);
 #endif
@@ -39,6 +41,7 @@ private:
     void ReadGroup(Operation const& operation, bool absence);
     Operation AdvanceReal(Operation const& current, bool recovering = false);
     Operation CloseReal(Operation const& current);
+    bool RecoverOfflineMember(Operation const& current);
     GroupPort& Groups() const { return _groups ? *_groups : CoreGroups(); }
     OperationSettings _settings;
     Clock _clock = nullptr;
@@ -46,6 +49,9 @@ private:
     GroupPort* _groups = nullptr;
     uint64 _creationAllowed = 0, _cooldownUntil = 0, _groupCalls = 0;
     std::set<uint64> _restartGroups;
+    RecoveryLoginFence _recoveryLogin;
+    std::map<uint32, unsigned> _recoveryLoginAttempts;
+    uint64 _recoveryLoginOperation = 0;
     std::set<uint64> _groupProofReady, _groupAbsenceReady;
     std::map<uint64, uint32> _createdGroups;
 #if AUTONOMY_DC_BRIDGE

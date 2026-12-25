@@ -53,7 +53,8 @@ Core SQL cancellation and exit are separate: if durable readback is
 unavailable, Dungeon Clear stops on the deadline but evacuation waits for
 durable CLOSING and an exact stop receipt. After restart, ownership and permit
 cannot be inferred from a persisted group ID: manual reconciliation remains
-required. Offline member cleanup login, failed/partial entry without a
+required. The [cleanup-login follow-up](M3B_RECOVERY_LOGIN.md) covers disconnected
+members of exact verified local groups. Failed/partial entry without a
 consumed permit, safe natural death recovery and ordinary entry/travel remain
 open under #30. Broad provider metadata, all managed guilds, simultaneous
 operations and per-map selection/backoff remain open under #34.

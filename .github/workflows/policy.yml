@@ -256,6 +256,8 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             src/Bot/RandomPlayerbotMgr.cpp
+            src/Bot/PlayerbotMgr.cpp
+            src/Bot/PlayerbotMgr.h
       - name: Checkout mod-dungeon-clear contract file
         uses: actions/checkout@v4
         with:

@@ -258,6 +258,51 @@ public:
         }
         return added;
     }
+    bool RecoveryCandidate(Operation const& op, uint32 guid) const override
+    {
+        if (!guid || !op.GroupConfirmed || op.State != OperationState::Closing ||
+            op.Execution != ExecutionMode::RealGroup || op.Members.size() != 5 ||
+            !Runtime().Cache().Ready() || Find(guid))
+            return false;
+        auto* group = sGroupMgr->GetGroupByGUID(op.Group);
+        if (!group)
+            return false;
+        auto evidence = Inspect(op.Group);
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto tracked = _tracked.find(op.Group);
+            if (tracked == _tracked.end() || !tracked->second)
+                return false;
+        }
+        // Offline members cannot satisfy the gameplay SafeControl bit.
+        // Prove the same locally created group, then validate every member.
+        evidence.SafeControl = true;
+        if (!RealGroupExecutor::Owned(op, evidence))
+            return false;
+        bool found = false;
+        for (auto const& member : op.Members)
+        {
+            auto record = Runtime().Cache().Get(member.Guid);
+            auto object = ObjectGuid::Create<HighGuid::Player>(member.Guid);
+            auto const* entry = sCharacterCache->GetCharacterCacheByGuid(object);
+            if (!entry || entry->AccountId != member.Account || entry->GuildId != op.Guild ||
+                entry->GroupGuid.GetCounter() != op.Group || member.Guild != op.Guild ||
+                sCharacterCache->GetCharacterTeamByGuid(object) != op.Faction ||
+                !record.IdentityValid || !record.AccountIsRandomBot || record.State != EnrollmentState::Persistent ||
+                record.Account != member.Account || record.Guild != member.Guild ||
+                Runtime().Cache().OperationOwner(member.Guid) != op.Id ||
+                sWorldSessionMgr->FindSession(member.Account) || !sRandomPlayerbotMgr.IsDedicatedRandomAccount(member.Account))
+                return false;
+            if (auto* p = Find(member.Guid))
+                if (!Controlled(p) || p->GetGroup() != group || p->GetOriginalGroup() ||
+                    p->GetGroupInvite() || p->InBattleground() || p->InArena() ||
+                    p->InBattlegroundQueue() || sLFGMgr->GetState(p->GetGUID()) != lfg::LFG_STATE_NONE ||
+                    p->GetSession()->GetAccountId() != member.Account || p->GetTeamId() != op.Faction)
+                    return false;
+            found = found || member.Guid == guid;
+        }
+        return found;
+    }
     std::string PrepareDungeonExit(Operation const& op, uint32 map, uint32 instance) override
     {
         if (!op.GroupConfirmed || op.State != OperationState::Closing || !map || !instance ||
