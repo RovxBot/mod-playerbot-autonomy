@@ -30,6 +30,13 @@ class IntegrationContractTests(unittest.TestCase):
                     "WORLDHOOK_ON_STARTUP\nvirtual void OnStartup() {}\n"
                 ),
                 "src/common/Configuration/Config.h": "GetOption(\n",
+                "src/server/game/Handlers/MiscHandler.cpp": (
+                    "void WorldSession::HandleAreaTriggerOpcode(...) {\n"
+                    "if (!player->IsInAreaTriggerRadius(atEntry)) return;\n"
+                    "if (sScriptMgr->OnAreaTrigger(player, atEntry)) return;\n"
+                    "if (sMapMgr->PlayerCannotEnter(at->target_mapId, player, false)) return;\n"
+                    "player->TeleportTo(at->target_mapId, ...); }\n"
+                ),
             }),
             (self.bots, {
                 "src/Bot/RandomPlayerbotMgr.cpp": (
@@ -69,6 +76,11 @@ class IntegrationContractTests(unittest.TestCase):
         (self.core / "modules/CMakeLists.txt").write_text("CopyModuleConfig(x)\n", encoding="utf-8")
         problems = validate(self.core, self.bots, self.dc, ROOT)
         self.assertTrue(any("core generated loader" in x for x in problems))
+
+    def test_normal_portal_admission_required(self) -> None:
+        path = self.core / "src/server/game/Handlers/MiscHandler.cpp"
+        path.write_text(path.read_text().replace("PlayerCannotEnter(at->target_mapId, player, false)", "Bypass()"))
+        self.assertTrue(any("ordinary dungeon portal" in x for x in validate(self.core, self.bots, self.dc, ROOT)))
 
     def test_cleanup_login_order_is_required(self) -> None:
         path = self.bots / "src/Bot/PlayerbotMgr.cpp"

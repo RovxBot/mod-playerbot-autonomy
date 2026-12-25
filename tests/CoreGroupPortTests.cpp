@@ -341,8 +341,123 @@ int main()
     stranded.Location.Dungeon = false; stranded.MapId = 1; stranded.InstanceId = 0;
     assert(port.PrepareDungeonExit(retry, 389, 88).empty());
     assert(RealGroupExecutor(port).Cleanup(retry).Clean);
+    // Ordinary entry from a local loaded trigger. No packet for an
+    // unconfirmed, distant, ambiguous, human or prebound party.
+    auto entranceParty = [&]()
+    {
+        auto op = Setup();
+        for (auto& item : Players)
+            item.second.MapId = 1;
+        op.Group = RealGroupExecutor(port).Assemble(op, true).Group;
+        assert(op.Group);
+        op.GroupConfirmed = true;
+        return op;
+    };
+    {
+        auto entering = entranceParty();
+        auto packets = EntryCalls;
+        auto moves = MoveCalls;
+        entering.GroupConfirmed = false;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).State == EntryState::Failed);
+        entering.GroupConfirmed = true;
+        Players.at(5).PortalDistance = 151.f;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "entry_no_local_outdoor_portal");
+        Players.at(5).PortalDistance = 10.f;
+        Objects.Entrances[777] = {389, 0, 0, 0, 0};
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "entry_ambiguous_outdoor_portal");
+        Objects.Entrances.erase(777);
+        Players.at(5).Bound = true;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).State == EntryState::Failed);
+        Players.at(5).Bound = false;
+        Players.at(5).Human = true;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).State == EntryState::Failed);
+        Players.at(5).Human = false;
+        assert(EntryCalls == packets && MoveCalls == moves && !port.EntryStarted(entering));
+        entering.State = OperationState::Closing;
+        assert(!port.PrepareEntryCleanup(entering) && RealGroupExecutor(port).Cleanup(entering).Clean);
+    }
+    auto ackEntry = [](uint32 guid, uint32 instance = 88u)
+    {
+        auto& p = Players.at(guid);
+        p.Teleport = false;
+        p.Location.Dungeon = p.Bound = true;
+        p.MapId = 389; p.InstanceId = p.BoundInstance = instance;
+    };
+    {
+        auto entering = entranceParty();
+        auto packets = EntryCalls;
+        auto moves = MoveCalls;
+        Players.at(2).AtPortal = Players.at(3).AtPortal = false;
+        assert(port.PrepareDungeonEntry(entering, 389, 100).Reason == "dungeon_entry_approach_requested");
+        assert(port.PrepareDungeonEntry(entering, 389, 101).Reason == "dungeon_entry_approach_requested");
+        assert(port.PrepareDungeonEntry(entering, 389, 102).Reason == "dungeon_entry_waiting_approach");
+        assert(MoveCalls == moves + 2 && EntryCalls == packets);
+        Players.at(2).AtPortal = Players.at(3).AtPortal = true;
+        assert(port.PrepareDungeonEntry(entering, 389, 103).Reason == "dungeon_entry_portal_requested");
+        assert(EntryCalls == ++packets && LastEntryGuid == entering.Leader &&
+               port.EntryTransferPending(entering));
+        assert(port.PrepareDungeonEntry(entering, 389, 104).Reason == "dungeon_entry_waiting_transfer_ack");
+        assert(EntryCalls == packets);
+        ackEntry(entering.Leader);
+        assert(port.PrepareDungeonEntry(entering, 389, 105).Reason == "dungeon_entry_portal_requested");
+        assert(EntryCalls == ++packets && LastEntryGuid == 2);
+        // Deadline/cancellation before a DC permit: wait for actual in-flight
+        // transfer, then exit only the receipted normal instance.
+        entering.State = OperationState::Closing;
+        auto exits = TeleportCalls;
+        assert(port.PrepareEntryCleanup(entering) == "entry_waiting_transfer_or_world_ack");
+        assert(TeleportCalls == exits && !RealGroupExecutor(port).Cleanup(entering).Clean);
+        ackEntry(2, 99);
+        assert(port.PrepareEntryCleanup(entering) == "entry_wrong_or_unreceipted_instance");
+        assert(TeleportCalls == exits);
+        ackEntry(2);
+        Players.at(2).PermanentBind = true;
+        assert(port.PrepareEntryCleanup(entering) == "entry_foreign_or_unreceipted_binding");
+        Players.at(2).PermanentBind = false;
+        for (uint32 guid : {1u, 2u})
+        {
+            assert(port.PrepareEntryCleanup(entering) == "exit_teleport_requested");
+            assert(TeleportCalls == ++exits && Players.at(guid).Teleport);
+            assert(port.PrepareEntryCleanup(entering) == "entry_waiting_transfer_or_world_ack");
+            auto& p = Players.at(guid);
+            p.Teleport = p.Location.Dungeon = false; p.MapId = 1; p.InstanceId = 0;
+        }
+        assert(port.PrepareEntryCleanup(entering) == "");
+        assert(RealGroupExecutor(port).Cleanup(entering).Clean && !port.EntryStarted(entering));
+    }
+    {
+        auto entering = entranceParty();
+        auto packets = EntryCalls;
+        Players.at(1).AcceptEntry = false;
+        for (uint64 time : {100u, 105u, 110u})
+        {
+            assert(port.PrepareDungeonEntry(entering, 389, time).Reason == "dungeon_entry_portal_requested");
+            assert(port.PrepareDungeonEntry(entering, 389, time + 1).Reason == "dungeon_entry_waiting_request_ack");
+        }
+        assert(port.PrepareDungeonEntry(entering, 389, 115).Reason == "entry_portal_retry_budget_exhausted");
+        assert(EntryCalls == packets + 3);
+        entering.State = OperationState::Closing;
+        assert(port.PrepareEntryCleanup(entering) == "" && RealGroupExecutor(port).Cleanup(entering).Clean);
+    }
+    {
+        auto entering = entranceParty();
+        auto packets = EntryCalls;
+        for (uint32 guid = 1; guid <= 5; ++guid)
+        {
+            assert(port.PrepareDungeonEntry(entering, 389, 100 + guid).Reason == "dungeon_entry_portal_requested");
+            assert(EntryCalls == ++packets && LastEntryGuid == guid);
+            ackEntry(guid);
+        }
+        assert(port.PrepareDungeonEntry(entering, 389, 110).State == EntryState::Ready);
+        assert(port.Inspect(entering.Group).Map == 389 && port.Inspect(entering.Group).Instance == 88);
+        // Handoff invalidates entry proof even after the former leader returns.
+        Observer->OnChangeLeader(Groups.Groups.at(entering.Group), {1}, {2});
+        assert(!port.EntryStarted(entering));
+        entering.State = OperationState::Closing;
+        assert(!port.PrepareEntryCleanup(entering) && !RealGroupExecutor(port).Cleanup(entering).Clean);
+    }
     std::cout
         << "PASS actual CoreGroupPort.cpp with fake engine APIs: live M1/control/role/level/gear/access/binding gates, "
-           "five members/tank leader, human handoff, instance-safe cleanup; no real core group execution\n";
+           "five members/tank leader, local portal/partial-entry tests, human handoff, instance-safe cleanup; no real core group execution\n";
 #endif
 }

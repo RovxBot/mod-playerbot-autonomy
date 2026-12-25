@@ -1,6 +1,7 @@
 #ifndef AUTONOMY_GROUP_ENGINE_FAKES_H
 #define AUTONOMY_GROUP_ENGINE_FAKES_H
 #include <cstdint>
+#include <cassert>
 #include <array>
 #include <map>
 #include <vector>
@@ -51,10 +52,36 @@ public:
     virtual void OnDisband(Group*) {}
 };
 struct Player;
+inline constexpr uint32 CMSG_AREATRIGGER = 990;
+struct WorldPacket
+{
+    uint32 Trigger = 0;
+    WorldPacket(uint32 opcode, uint32) { assert(opcode == CMSG_AREATRIGGER); }
+    WorldPacket& operator<<(uint32 id) { Trigger = id; return *this; }
+    void rpos(uint32 pos) { assert(!pos); }
+};
+struct AreaTrigger
+{
+    uint32 entry = 2230, map = 1;
+    float x = 0, y = 0, z = 0;
+};
+inline constexpr int FORCED_MOVEMENT_NONE = 0;
+inline unsigned MoveCalls = 0, EntryCalls = 0;
+inline uint32 LastEntryGuid = 0;
+struct MotionMaster
+{
+    void MovePoint(uint32, float, float, float, int, float, float, bool generatePath, bool forceDestination)
+    {
+        assert(generatePath && !forceDestination);
+        ++MoveCalls;
+    }
+};
 struct WorldSession
 {
     uint32 Account = 7;
+    Player* Owner = nullptr;
     uint32 GetAccountId() const { return Account; }
+    void HandleAreaTriggerOpcode(WorldPacket&);
 };
 struct PlayerbotAI
 {
@@ -88,6 +115,9 @@ struct Player
     uint32 Id = 0, Guild = 23, Team = 0, Level = 80, MapId = 0, InstanceId = 0;
     bool Human = false, Self = false, Gm = false, HasAI = true, World = true, Alive = true;
     bool AcceptTeleport = true, Online = true;
+    bool AtPortal = true, AcceptEntry = true, Transport = false, Vehicle = false;
+    float PortalDistance = 10.f;
+    MotionMaster Motion;
     bool Combat = false, Teleport = false, Flight = false, Bg = false, Arena = false, Queue = false, Bound = false;
     uint32 BoundMap = 389, BoundInstance = 88;
     Difficulty BoundDifficulty = DUNGEON_DIFFICULTY_NORMAL;
@@ -100,7 +130,12 @@ struct Player
     PlayerbotAI AI;
     Map Location;
     ObjectGuid GetGUID() const { return {Id}; }
-    WorldSession* GetSession() { return &Session; }
+    WorldSession* GetSession() { Session.Owner = this; return &Session; }
+    MotionMaster* GetMotionMaster() { return &Motion; }
+    bool GetTransport() const { return Transport; }
+    bool GetVehicle() const { return Vehicle; }
+    float GetDistance(float, float, float) const { return PortalDistance; }
+    bool IsInAreaTriggerRadius(AreaTrigger const* trigger) const { return AtPortal && MapId == trigger->map; }
     uint32 GetGuildId() const { return Guild; }
     bool IsGameMaster() const { return Gm; }
     bool IsInWorld() const { return World; }
@@ -130,6 +165,14 @@ struct Player
         return true;
     }
 };
+inline void WorldSession::HandleAreaTriggerOpcode(WorldPacket& packet)
+{
+    assert(Owner && Owner->AtPortal && packet.Trigger == 2230 && !Owner->Teleport);
+    ++EntryCalls;
+    LastEntryGuid = Owner->Id;
+    if (Owner->AcceptEntry)
+        Owner->Teleport = true; // Actual map/instance arrival is separate test evidence.
+}
 inline constexpr uint8 INVENTORY_SLOT_BAG_0 = 255, EQUIPMENT_SLOT_MAINHAND = 15;
 inline constexpr uint8 EQUIPMENT_SLOT_START = 0, EQUIPMENT_SLOT_END = 19;
 inline std::map<uint32, Player> Players;
@@ -307,6 +350,15 @@ struct FakeObjectMgr
 {
     bool PortalPresent = true;
     AreaTriggerTeleport Portal;
+    AreaTrigger Trigger;
+    std::map<uint32, AreaTriggerTeleport> Entrances{{2230, {389, 0, 0, 0, 0}}};
+    std::map<uint32, AreaTriggerTeleport> const& GetAllAreaTriggerTeleports() const { return Entrances; }
+    AreaTrigger const* GetAreaTrigger(uint32 id) const { return Entrances.count(id) ? &Trigger : nullptr; }
+    AreaTriggerTeleport const* GetAreaTriggerTeleport(uint32 id) const
+    {
+        auto it = Entrances.find(id);
+        return it == Entrances.end() ? nullptr : &it->second;
+    }
     AreaTriggerTeleport const* GetGoBackTrigger(uint32 map) const { return PortalPresent && map == 389 ? &Portal : nullptr; }
 };
 inline FakeObjectMgr Objects;

@@ -42,6 +42,7 @@ private:
     Operation AdvanceReal(Operation const& current, bool recovering = false);
     Operation CloseReal(Operation const& current);
     bool RecoverOfflineMember(Operation const& current);
+    void RecordEntry(Operation const& op, std::string const& reason);
     GroupPort& Groups() const { return _groups ? *_groups : CoreGroups(); }
     OperationSettings _settings;
     Clock _clock = nullptr;
@@ -84,6 +85,8 @@ private:
     std::string _decision = "disabled";
     uint64 _lastRealOperation = 0;
     std::string _lastRealReason = "none_since_start";
+    uint64 _lastEntryOperation = 0;
+    std::string _lastEntryReason;
     uint64 _lastExitOperation = 0;
     std::string _lastExitReason;
 };

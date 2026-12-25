@@ -29,6 +29,7 @@ def validate(core: Path, playerbots: Path, dungeon_clear: Path, autonomy: Path) 
     modules = source(core, "modules/CMakeLists.txt")
     world_script = source(core, "src/server/game/Scripting/ScriptDefines/WorldScript.h")
     core_config = source(core, "src/common/Configuration/Config.h")
+    area_handler = source(core, "src/server/game/Handlers/MiscHandler.cpp")
     bot_mgr = source(playerbots, "src/Bot/RandomPlayerbotMgr.cpp")
     holder_cpp = source(playerbots, "src/Bot/PlayerbotMgr.cpp")
     holder_h = source(playerbots, "src/Bot/PlayerbotMgr.h")
@@ -61,6 +62,12 @@ def validate(core: Path, playerbots: Path, dungeon_clear: Path, autonomy: Path) 
                 return
             cursor = pos + len(token)
 
+    # Entry calls the real session handler, not a direct privileged teleport.
+    # Check proximity, script and ordinary map admission still precede transfer.
+    portal = area_handler.partition("void WorldSession::HandleAreaTriggerOpcode(")[2].partition(
+        "void WorldSession::HandleUpdateAccountData(")[0]
+    ordered("ordinary dungeon portal", portal, "IsInAreaTriggerRadius(", "OnAreaTrigger(player, atEntry)",
+            "PlayerCannotEnter(at->target_mapId, player, false)", "player->TeleportTo(at->target_mapId")
     ingress = holder_cpp.partition("void PlayerbotHolder::AddPlayerBot(")[2].partition("void PlayerbotHolder::AbandonPendingLogin(")[0]
     materialization = holder_cpp.partition("void PlayerbotHolder::HandlePlayerBotLoginCallback(")[2]
     ordered("cleanup login ingress", ingress,

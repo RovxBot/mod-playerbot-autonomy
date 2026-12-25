@@ -2,6 +2,7 @@
 #define PLAYERBOT_AUTONOMY_REAL_GROUP_EXECUTOR_H
 #include "OperationCoordinator.h"
 #include <set>
+#include <optional>
 
 namespace PlayerbotAutonomy
 {
@@ -11,6 +12,12 @@ struct GroupEvidence
     std::uint32_t Map = 0, Instance = 0;
     std::vector<std::uint32_t> Members;
     bool Normal = false, SafeControl = false, SafeToDisband = false;
+};
+enum class EntryState { Waiting, Ready, Failed };
+struct EntryResult
+{
+    EntryState State = EntryState::Failed;
+    std::string Reason = "dungeon_entry_adapter_unavailable";
 };
 class GroupPort
 {
@@ -25,6 +32,12 @@ public:
     // Exactly one absent member of the confirmed, locally owned party; all
     // other identities/leases must still be valid. Missing adapters refuse.
     virtual bool RecoveryCandidate(Operation const&, std::uint32_t) const { return false; }
+    // The port owns a process-local receipt for ordinary portal requests.
+    // Missing adapters cannot enter, claim transfers, or evacuate partial entry.
+    virtual EntryResult PrepareDungeonEntry(Operation const&, std::uint32_t, std::uint64_t) { return {}; }
+    virtual bool EntryStarted(Operation const&) const { return false; }
+    virtual bool EntryTransferPending(Operation const&) const { return false; }
+    virtual std::optional<std::string> PrepareEntryCleanup(Operation const&) { return std::nullopt; }
     // Called only after the matching trusted executor has acknowledged stop.
     // Empty means every participant is outside and group leave is safe to try.
     virtual std::string PrepareDungeonExit(Operation const&, std::uint32_t, std::uint32_t)

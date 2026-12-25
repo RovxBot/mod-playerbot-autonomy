@@ -12,6 +12,7 @@
 #include "LFGMgr.h"
 #include "Map.h"
 #include "MapMgr.h"
+#include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Persistence/EnrollmentRuntime.h"
@@ -21,7 +22,11 @@
 #include "RandomPlayerbotMgr.h"
 #include "TC9Sidecar.h"
 #include "WorldSessionMgr.h"
+#include "WorldSession.h"
+#include "WorldPacket.h"
+#include "Opcodes.h"
 #include <atomic>
+#include <cmath>
 #include <mutex>
 
 namespace PlayerbotAutonomy
@@ -57,6 +62,14 @@ struct ExitEvidence
     uint64 Operation = 0;
     uint32 Map = 0, Instance = 0;
 };
+struct EntryEvidence
+{
+    ExitEvidence Exit;
+    uint32 Trigger = 0, SourceMap = 0;
+    std::map<uint32, unsigned> Moves, Requests;
+    std::map<uint32, uint64> NextMove, NextRequest;
+};
+constexpr float LocalEntranceRange = 150.0f;
 bool OnlyRunBinds(Player* p, ExitEvidence const& exit)
 {
     for (uint8 d = 0; d < MAX_DIFFICULTY; ++d)
@@ -112,6 +125,7 @@ public:
             it->second = false;
             _exits.erase(id);
             _exitAttempts.erase(id);
+            _entries.erase(id);
         }
     }
     void Gone(uint32 id)
@@ -122,6 +136,7 @@ public:
         _tracked.erase(id);
         _exits.erase(id);
         _exitAttempts.erase(id);
+        _entries.erase(id);
         _trackedCount.store(_tracked.size(), std::memory_order_release);
     }
     std::string Admission(Operation const& op) const override
@@ -224,6 +239,7 @@ public:
             _tracked[id] = true;
             _exits.erase(id);
             _exitAttempts.erase(id);
+            _entries.erase(id);
             _trackedCount.store(_tracked.size(), std::memory_order_release);
         }
         return id;
@@ -258,6 +274,204 @@ public:
         }
         return added;
     }
+    bool EntryStarted(Operation const& op) const override { return EntryReceipt(op).has_value(); }
+
+    bool EntryTransferPending(Operation const& op) const override
+    {
+        auto entry = EntryReceipt(op);
+        if (!entry || !EntryIdentity(op))
+            return false;
+        bool pending = false;
+        for (auto const& member : op.Members)
+        {
+            auto* p = Find(member.Guid);
+            if (!p->IsAlive() || p->IsInFlight())
+                return false;
+            if (p->IsBeingTeleported() || !p->IsInWorld())
+            {
+                if (!entry->Requests.count(member.Guid))
+                    return false;
+                pending = true;
+            }
+        }
+        return pending;
+    }
+
+    EntryResult PrepareDungeonEntry(Operation const& op, uint32 map, uint64 now) override
+    {
+        auto fail = [](std::string reason) { return EntryResult{EntryState::Failed, std::move(reason)}; };
+        auto wait = [](std::string reason) { return EntryResult{EntryState::Waiting, std::move(reason)}; };
+        if (op.State != OperationState::Assembling || !map || !EntryIdentity(op))
+            return fail("entry_owned_group_or_member_changed");
+#if AUTONOMY_DC_BRIDGE
+        auto const* profile = DcAutonomy::FindPilot(DcAutonomy::PilotVersion, _pilot);
+        if (!profile || profile->map != map ||
+            !DcAutonomy::PilotAllowed(profile->version, profile->id, profile->map, profile->difficulty, _realmExpansion))
+            return fail("entry_profile_or_progression_denied");
+#else
+        return fail("entry_profile_provider_unavailable");
+#endif
+        auto prior = EntryReceipt(op);
+        EntryEvidence entry;
+        if (prior)
+        {
+            entry = *prior;
+            if (entry.Exit.Map != map)
+                return fail("entry_profile_changed");
+        }
+        else
+        {
+            // All five must be unbound and already within local approach range
+            // of ONE loaded outdoor entrance. Ambiguous or missing entrances
+            // fail instead of guessing a path, trigger, or dungeon destination.
+            for (auto const& m : op.Members)
+            {
+                auto* p = Find(m.Guid);
+                if (!p->IsAlive() || !p->IsInWorld() || p->IsBeingTeleported() ||
+                    p->IsInFlight() || !p->GetMap() || p->GetMap()->IsDungeon() ||
+                    p->GetTransport() || p->GetVehicle() || Bound(p))
+                    return fail("entry_initial_member_not_outside_unbound");
+            }
+            auto source = sMapStore.LookupEntry(Find(op.Leader)->GetMapId());
+            if (!source || source->Instanceable())
+                return fail("entry_source_not_outdoor_map");
+            for (auto const& portal : sObjectMgr->GetAllAreaTriggerTeleports())
+            {
+                if (portal.second.target_mapId != map || !portal.first)
+                    continue;
+                auto const* trigger = sObjectMgr->GetAreaTrigger(portal.first);
+                if (!trigger || trigger->map != Find(op.Leader)->GetMapId() ||
+                    !std::isfinite(trigger->x) || !std::isfinite(trigger->y) || !std::isfinite(trigger->z))
+                    continue;
+                bool local = true;
+                for (auto const& m : op.Members)
+                {
+                    auto* p = Find(m.Guid);
+                    auto distance = p->GetDistance(trigger->x, trigger->y, trigger->z);
+                    if (p->GetMapId() != trigger->map || !std::isfinite(distance) || distance > LocalEntranceRange)
+                        local = false;
+                }
+                if (!local)
+                    continue;
+                if (entry.Trigger)
+                    return fail("entry_ambiguous_outdoor_portal");
+                entry.Trigger = portal.first;
+                entry.SourceMap = trigger->map;
+            }
+            if (!entry.Trigger)
+                return fail("entry_no_local_outdoor_portal");
+            entry.Exit = {op.Id, map, 0};
+            if (!SaveEntry(op, entry))
+                return fail("entry_group_ownership_changed");
+        }
+        auto const* trigger = sObjectMgr->GetAreaTrigger(entry.Trigger);
+        auto const* portal = sObjectMgr->GetAreaTriggerTeleport(entry.Trigger);
+        if (!trigger || !portal || trigger->map != entry.SourceMap || portal->target_mapId != map)
+            return fail("entry_portal_changed");
+        if (EntryTransferPending(op))
+            return wait("dungeon_entry_waiting_transfer_ack");
+        unsigned inside = 0;
+        if (auto reason = ObserveEntry(op, entry, inside); !reason.empty())
+            return fail(reason);
+        if (!SaveEntry(op, entry))
+            return fail("entry_group_ownership_changed");
+        if (inside == op.Members.size())
+            return {EntryState::Ready, "dungeon_entry_same_instance_confirmed"};
+
+        // Validate every outside member before issuing any movement or portal
+        // packet. Living, noncombat, actual ordinary admission only.
+        bool allAtPortal = true;
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (!p->IsAlive() || p->IsInCombat() || p->IsInFlight() || p->GetTransport() || p->GetVehicle())
+                return fail("entry_member_dead_combat_or_transport");
+            if (p->GetMap()->IsDungeon())
+                continue;
+            auto distance = p->GetDistance(trigger->x, trigger->y, trigger->z);
+            if (p->GetMapId() != entry.SourceMap || !std::isfinite(distance) || distance > LocalEntranceRange)
+                return fail("entry_member_outside_local_approach");
+            if (auto reason = PilotAdmission(p); !reason.empty())
+                return fail(reason);
+            allAtPortal = allAtPortal && p->IsInAreaTriggerRadius(trigger);
+        }
+        if (!allAtPortal)
+        {
+            // Same core mmap-backed path-generating MovePoint primitive as
+            // Playerbots' ReachAreaTriggerAction; no additional route engine.
+            // One request per turn, max three per GUID, retry after 30 seconds.
+            for (auto const& m : op.Members)
+            {
+                auto* p = Find(m.Guid);
+                if (p->GetMap()->IsDungeon() || p->IsInAreaTriggerRadius(trigger))
+                    continue;
+                if (now < entry.NextMove[m.Guid])
+                    continue;
+                if (entry.Moves[m.Guid] >= 3)
+                    return fail("entry_approach_retry_budget_exhausted");
+                ++entry.Moves[m.Guid];
+                entry.NextMove[m.Guid] = now + 30;
+                if (!SaveEntry(op, entry))
+                    return fail("entry_group_ownership_changed");
+                p->GetMotionMaster()->MovePoint(trigger->map, trigger->x, trigger->y, trigger->z,
+                                                FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
+                return wait("dungeon_entry_approach_requested");
+            }
+            return wait("dungeon_entry_waiting_approach");
+        }
+
+        // The tank/leader enters first. Observe the actual allocated normal
+        // instance before admitting followers; never select/create an instance.
+        Player* candidate = nullptr;
+        if (!entry.Exit.Instance)
+            candidate = Find(op.Leader);
+        else
+            for (auto const& m : op.Members)
+                if (!Find(m.Guid)->GetMap()->IsDungeon())
+                {
+                    candidate = Find(m.Guid);
+                    break;
+                }
+        if (!candidate || candidate->GetMap()->IsDungeon() || !candidate->IsInAreaTriggerRadius(trigger))
+            return fail("entry_portal_candidate_changed");
+        auto guid = candidate->GetGUID().GetCounter();
+        if (now < entry.NextRequest[guid])
+            return wait("dungeon_entry_waiting_request_ack");
+        if (entry.Requests[guid] >= 3)
+            return fail("entry_portal_retry_budget_exhausted");
+        ++entry.Requests[guid];
+        entry.NextRequest[guid] = now + 5;
+        if (!SaveEntry(op, entry))
+            return fail("entry_group_ownership_changed");
+        // The ordinary session handler repeats geometry, script, map/access
+        // and lockout checks and drives the normal transfer. No GM flags or
+        // direct TeleportTo into an instance. Issuance is not arrival evidence.
+        WorldPacket packet(CMSG_AREATRIGGER, 4);
+        packet << entry.Trigger;
+        packet.rpos(0);
+        candidate->GetSession()->HandleAreaTriggerOpcode(packet);
+        return wait("dungeon_entry_portal_requested");
+    }
+
+    std::optional<std::string> PrepareEntryCleanup(Operation const& op) override
+    {
+        auto entry = EntryReceipt(op);
+        if (!entry)
+            return std::nullopt;
+        if (op.State != OperationState::Closing || !EntryIdentity(op))
+            return "entry_cleanup_owned_group_or_member_changed";
+        unsigned inside = 0;
+        if (auto reason = ObserveEntry(op, *entry, inside); !reason.empty())
+            return reason;
+        if (!SaveEntry(op, *entry))
+            return "entry_group_ownership_changed";
+        if (entry->Exit.Instance)
+            return PrepareDungeonExit(op, entry->Exit.Map, entry->Exit.Instance);
+        // Nobody entered; ObserveEntry has proven everyone outside and unbound.
+        // Ordinary group cleanup still checks alive/combat/teleport/SQL absence.
+        return std::string{};
+    }
+
     bool RecoveryCandidate(Operation const& op, uint32 guid) const override
     {
         if (!guid || !op.GroupConfirmed || op.State != OperationState::Closing ||
@@ -431,10 +645,93 @@ public:
     }
 
 private:
+    std::optional<EntryEvidence> EntryReceipt(Operation const& op) const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto tracked = _tracked.find(op.Group);
+        auto entry = _entries.find(op.Group);
+        if (tracked == _tracked.end() || !tracked->second || entry == _entries.end() ||
+            entry->second.Exit.Operation != op.Id)
+            return std::nullopt;
+        return entry->second;
+    }
+    bool SaveEntry(Operation const& op, EntryEvidence const& entry)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto tracked = _tracked.find(op.Group);
+        if (tracked == _tracked.end() || !tracked->second)
+            return false;
+        _entries[op.Group] = entry;
+        return true;
+    }
+    // Unlike gameplay colocation, ownership allows a transfer or death to be
+    // observed for cleanup, but never an unleased, missing or human member.
+    bool EntryIdentity(Operation const& op) const
+    {
+        if (!op.GroupConfirmed || op.Execution != ExecutionMode::RealGroup ||
+            op.Members.size() != 5 || !Runtime().Cache().Ready())
+            return false;
+        auto* group = sGroupMgr->GetGroupByGUID(op.Group);
+        if (!group)
+            return false;
+        auto evidence = Inspect(op.Group);
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto tracked = _tracked.find(op.Group);
+            if (tracked == _tracked.end() || !tracked->second)
+                return false;
+        }
+        evidence.SafeControl = true;
+        if (!RealGroupExecutor::Owned(op, evidence))
+            return false;
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (!Controlled(p) || p->GetGroup() != group || p->GetOriginalGroup() ||
+                p->GetGroupInvite() || p->GetSession()->GetAccountId() != m.Account ||
+                p->GetGuildId() != op.Guild || m.Guild != op.Guild || p->GetTeamId() != op.Faction ||
+                Runtime().Cache().OperationOwner(m.Guid) != op.Id ||
+                p->InBattleground() || p->InArena() || p->InBattlegroundQueue() ||
+                sLFGMgr->GetState(p->GetGUID()) != lfg::LFG_STATE_NONE ||
+                p->GetDungeonDifficulty() != DUNGEON_DIFFICULTY_NORMAL)
+                return false;
+        }
+        return true;
+    }
+    std::string ObserveEntry(Operation const& op, EntryEvidence& entry, unsigned& inside) const
+    {
+        inside = 0;
+        for (auto const& m : op.Members)
+        {
+            auto* p = Find(m.Guid);
+            if (!p || p->IsBeingTeleported() || !p->IsInWorld() || !p->GetMap())
+                return "entry_waiting_transfer_or_world_ack";
+            if (!p->GetMap()->IsDungeon())
+                continue;
+            // Actual normal entry observed for a GUID whose portal request was
+            // issued here; unrelated instance arrival cannot establish proof.
+            if (!entry.Requests.count(m.Guid) || p->GetMapId() != entry.Exit.Map ||
+                !p->GetInstanceId() || p->GetMap()->GetDifficulty() != DUNGEON_DIFFICULTY_NORMAL ||
+                (entry.Exit.Instance && entry.Exit.Instance != p->GetInstanceId()))
+                return "entry_wrong_or_unreceipted_instance";
+            if (!entry.Exit.Instance)
+            {
+                if (m.Guid != op.Leader)
+                    return "entry_leader_instance_not_confirmed";
+                entry.Exit.Instance = p->GetInstanceId();
+            }
+            ++inside;
+        }
+        for (auto const& m : op.Members)
+            if (!OnlyRunBinds(Find(m.Guid), entry.Exit))
+                return "entry_foreign_or_unreceipted_binding";
+        return {};
+    }
     uint32 _pilot = 0, _realmExpansion = 0;
     mutable std::mutex _mutex;
     std::map<uint32, bool> _tracked;
     std::map<uint32, ExitEvidence> _exits;
+    std::map<uint32, EntryEvidence> _entries;
     std::map<uint32, std::map<uint32, unsigned>> _exitAttempts;
     std::atomic<std::size_t> _trackedCount{0};
     uint32 _addingGroup = 0, _addingMember = 0;

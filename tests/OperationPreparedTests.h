@@ -17,6 +17,31 @@ struct RuntimeGroupFake final : GroupPort
     unsigned Creates = 0, Adds = 0, Disbands = 0, FailAdd = 0;
     bool Ungrouped = true;
     bool Colocated = false;
+    unsigned EntryCalls = 0, PartialCleanupCalls = 0;
+    bool EntryPending = false, EntryReady = false, PartialCleanupReady = false;
+    uint64 EntryOperation = 0;
+    bool EntryStarted(Operation const& op) const override { return EntryOperation == op.Id; }
+    bool EntryTransferPending(Operation const& op) const override { return EntryStarted(op) && EntryPending; }
+    EntryResult PrepareDungeonEntry(Operation const& op, uint32 map, uint64) override
+    {
+        assert(op.GroupConfirmed && op.State == OperationState::Assembling && op.Group == Group.Id && map == 389);
+        if (!EntryCalls++)
+        {
+            EntryOperation = op.Id;
+            EntryPending = true;
+            Group.SafeControl = Group.SafeToDisband = false;
+        }
+        return EntryReady ? EntryResult{EntryState::Ready, "injected_same_instance_entry_ack"} :
+                            EntryResult{EntryState::Waiting, "injected_entry_portal_requested"};
+    }
+    std::optional<std::string> PrepareEntryCleanup(Operation const& op) override
+    {
+        if (!EntryStarted(op))
+            return std::nullopt;
+        assert(op.State == OperationState::Closing && op.GroupConfirmed);
+        ++PartialCleanupCalls;
+        return PartialCleanupReady ? "" : "injected_waiting_partial_entry_exit_ack";
+    }
     unsigned ExitCalls = 0;
     bool ExitReady = false;
     uint32 OfflineRecoveryGuid = 0;
@@ -420,8 +445,8 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
         }
 
 #if AUTONOMY_DC_BRIDGE
-        // Containment of entry failures by the EXISTING runtime. There is no
-        // portal controller here: map/instance/exit evidence is injected.
+        // Containment of entry failures by the actual runtime; map/instance
+        // transfer, partial-entry exit and group SQL evidence are injected.
         for (unsigned scenario = 0; scenario < 4; ++scenario)
         {
             RuntimeDungeonFake dungeon;
@@ -431,6 +456,8 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             RuntimeGroupFake entry; entry.Database = &store;
             OperationRuntime guarded(ReadOperationClock, &entry);
             auto scoped = realSettings; scoped.Enabled = true;
+            if (scenario == 1)
+                scoped.AutoEntry = scoped.AutoExit = true;
             guarded.Configure(scoped); guarded.Start("disposable");
             auto entryTick = [&]
             {
@@ -442,6 +469,11 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             auto held = guarded.Operations().begin()->second;
             assert(held.GroupConfirmed && held.State == OperationState::Assembling && !dungeon.Starts);
             entry.Group.SafeToDisband = false;
+            if (scenario == 1)
+            {
+                for (unsigned n = 0; n < 20 && !entry.EntryCalls; ++n) entryTick();
+                assert(entry.EntryCalls == 1 && entry.EntryPending && !dungeon.Starts);
+            }
             // 0: portal denied/no member entered, 1: partial entry/separated
             // members (CoreGroupPort collapses colocation to map/instance 0),
             // 2: cancellation during entry, 3: executor instance mismatch.
@@ -469,6 +501,8 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             assert(closing.State == OperationState::Closing && !closing.Succeeded && !entry.Disbands);
             assert(dungeon.Starts == (scenario == 3 ? 1u : 0u));
             assert(dungeon.Stops == (scenario == 3 ? 1u : 0u));
+            if (scenario == 1)
+                assert(entry.PartialCleanupCalls > 0 && !entry.Disbands);
             auto status = guarded.Diagnose(0);
             auto reason = scenario <= 1 ? "real_assembly_or_colocation_timeout" : scenario == 2 ?
                 "real_feature_disabled" : "executor_observation_identity_mismatch";
@@ -488,7 +522,9 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             }
             // Authoritative ordinary recovery/exit is a test input, NOT an
             // action performed by this candidate. Durable absence is required.
-            entry.Group.SafeToDisband = true;
+            entry.Group.SafeToDisband = entry.Group.SafeControl = true;
+            entry.PartialCleanupReady = true;
+            entry.EntryPending = false;
             entry.Group.Map = entry.Group.Instance = 0;
             entry.DelayDeletionSQL = true;
             for (unsigned n = 0; n < 40; ++n) entryTick();
@@ -514,10 +550,11 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
             DcAutonomy::Controller provider(dungeon);
             RuntimeBridgeController = &provider;
             assert(DcAutonomy::RegisterExecutor(&RuntimeBridgeExecutor));
-            RuntimeGroupFake colocated; colocated.Colocated = true; colocated.Database = &store;
+            RuntimeGroupFake colocated; colocated.Colocated = timeout; colocated.Database = &store;
             OperationRuntime combined(ReadOperationClock, &colocated);
             auto combinedSettings = realSettings; combinedSettings.Enabled = true;
             combinedSettings.AutoExit = true;
+            combinedSettings.AutoEntry = !timeout;
             combinedSettings.RunSeconds = combinedSettings.ProgressSeconds = 60;
             colocated.ExecutorStops = &dungeon.Stops;
             combined.Configure(combinedSettings); combined.Start("disposable");
@@ -527,6 +564,18 @@ void TestOperations(GuildStore& guildStore, EnrollmentStore& enrollment)
                 ++OperationClock; Runtime().Update(1000); Guilds().Update(1000); combined.Update(1000);
             };
             FakeLostCommitAcknowledgement = true;
+            if (!timeout)
+            {
+                for (unsigned n = 0; n < 150 && !colocated.EntryCalls; ++n) combinedTick();
+                assert(colocated.EntryCalls == 1 && colocated.EntryPending && !dungeon.Starts);
+                for (unsigned n = 0; n < 3; ++n) combinedTick();
+                assert(colocated.EntryCalls == 1 && !dungeon.Starts &&
+                       combined.Operations().begin()->second.State == OperationState::Assembling);
+                colocated.EntryPending = false;
+                colocated.EntryReady = true;
+                colocated.Group.SafeControl = true;
+                colocated.Group.Map = 389; colocated.Group.Instance = 88;
+            }
             for (unsigned n = 0; n < 200 && (!dungeon.Starts || combined.Operations().empty() ||
                  combined.Operations().begin()->second.State != OperationState::Active); ++n) combinedTick();
             FakeLostCommitAcknowledgement = false;
