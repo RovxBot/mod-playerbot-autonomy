@@ -22,6 +22,12 @@ public:
     virtual GroupEvidence Inspect(std::uint32_t group) const = 0;
     virtual std::uint32_t Create(std::uint32_t leader) = 0;
     virtual bool Add(Operation const& operation, RosterMember const& member) = 0;
+    // Called only after the matching trusted executor has acknowledged stop.
+    // Empty means every participant is outside and group leave is safe to try.
+    virtual std::string PrepareDungeonExit(Operation const&, std::uint32_t, std::uint32_t)
+    {
+        return "dungeon_exit_adapter_unavailable";
+    }
     virtual bool Disband(std::uint32_t group) = 0;
     virtual bool ParticipantsUngrouped(Operation const&) const = 0;
 };

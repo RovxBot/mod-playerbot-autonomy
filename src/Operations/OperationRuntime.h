@@ -52,7 +52,7 @@ private:
     std::optional<DcAutonomy::Permit> _permit;
     DcAutonomy::Status _lastDungeonStatus;
     bool _permitConsumed = false;
-    uint64 _providerIdentity = 0;
+    uint64 _providerIdentity = 0, _runDeadline = 0;
 #endif
     std::thread::id _owner;
     std::map<uint32, RosterMember> _roster;
@@ -78,6 +78,8 @@ private:
     std::string _decision = "disabled";
     uint64 _lastRealOperation = 0;
     std::string _lastRealReason = "none_since_start";
+    uint64 _lastExitOperation = 0;
+    std::string _lastExitReason;
 };
 OperationRuntime& Operations();
 }  // namespace PlayerbotAutonomy

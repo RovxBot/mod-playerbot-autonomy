@@ -177,8 +177,12 @@ int main()
         op.State = OperationState::Recovering;
         assert(NextOperation(op, 101, false, false).Reason == "restart_reconciled_no_executor");
     }
+    assert(ActiveRunDeadline(100, 1000, 600) == 700);
+    assert(ActiveRunDeadline(800, 1000, 600) == 1000);
+    assert(ActiveRunDeadline(1000, 1000, 600) == 1000);
+    assert(ActiveRunDeadline(UINT64_MAX - 5, UINT64_MAX, 600) == UINT64_MAX);
     OperationSettings settings;
-    assert(!settings.Enabled && !settings.AssembleGroups && settings.Valid());
+    assert(!settings.Enabled && !settings.AssembleGroups && !settings.AutoExit && settings.Valid());
     settings.AssembleGroups = true;
     assert(!settings.Valid());
     settings.PilotProfile = 1;

@@ -3,6 +3,7 @@
 
 #if __has_include("Group.h") && __has_include("TC9Sidecar.h")
 #include "CharacterCache.h"
+#include "DBCStores.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupScript.h"
@@ -12,6 +13,7 @@
 #include "Map.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Persistence/EnrollmentRuntime.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -45,6 +47,28 @@ bool Bound(Player* p)
         if (!sInstanceSaveMgr->PlayerGetBoundInstances(p->GetGUID(), Difficulty(d)).empty())
             return true;
     return false;
+}
+// A normal group leave removes nonpermanent bindings. Only bindings acquired
+// for this exact operation's instance can be eligible for that ordinary core
+// path: admission and Add require no prior binds, and a confirmed exit proves
+// the original group/members/lease and exact instance. Never unbind directly.
+struct ExitEvidence
+{
+    uint64 Operation = 0;
+    uint32 Map = 0, Instance = 0;
+};
+bool OnlyRunBinds(Player* p, ExitEvidence const& exit)
+{
+    for (uint8 d = 0; d < MAX_DIFFICULTY; ++d)
+        for (auto const& item : sInstanceSaveMgr->PlayerGetBoundInstances(p->GetGUID(), Difficulty(d)))
+        {
+            auto const& bind = item.second;
+            if (!exit.Operation || !exit.Instance || d != DUNGEON_DIFFICULTY_NORMAL || item.first != exit.Map ||
+                bind.perm || bind.extended || !bind.save || bind.save->GetMapId() != exit.Map ||
+                bind.save->GetInstanceId() != exit.Instance || bind.save->GetDifficulty() != DUNGEON_DIFFICULTY_NORMAL)
+                return false;
+        }
+    return true;
 }
 class CoreGroupPort final : public GroupPort
 {
@@ -84,7 +108,11 @@ public:
         std::lock_guard<std::mutex> lock(_mutex);
         auto it = _tracked.find(id);
         if (it != _tracked.end() && !(id == _addingGroup && member && member == _addingMember))
+        {
             it->second = false;
+            _exits.erase(id);
+            _exitAttempts.erase(id);
+        }
     }
     void Gone(uint32 id)
     {
@@ -92,6 +120,8 @@ public:
             return;
         std::lock_guard<std::mutex> lock(_mutex);
         _tracked.erase(id);
+        _exits.erase(id);
+        _exitAttempts.erase(id);
         _trackedCount.store(_tracked.size(), std::memory_order_release);
     }
     std::string Admission(Operation const& op) const override
@@ -141,10 +171,14 @@ public:
         e.Normal = !sToCloud9Sidecar->ClusterModeEnabled() && !group->isRaidGroup() && !group->isLFGGroup() &&
                    !group->isBGGroup() && group->GetDungeonDifficulty() == DUNGEON_DIFFICULTY_NORMAL;
         e.SafeControl = e.SafeToDisband = true;
+        ExitEvidence exit;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             auto tracked = _tracked.find(id);
             e.SafeControl = tracked != _tracked.end() && tracked->second;
+            auto ready = _exits.find(id);
+            if (e.SafeControl && ready != _exits.end())
+                exit = ready->second;
         }
         bool first = true, colocated = true;
         for (auto const& slot : group->GetMemberSlots())
@@ -164,7 +198,9 @@ public:
             if (!p || p->GetMapId() != e.Map || p->GetInstanceId() != e.Instance)
                 colocated = false;
             e.SafeToDisband = e.SafeToDisband && p && p->IsInWorld() && p->IsAlive() && !p->IsInCombat() &&
-                              !p->IsBeingTeleported() && p->GetMap() && !p->GetMap()->IsDungeon() && !Bound(p);
+                              !p->IsBeingTeleported() && p->GetMap() && !p->GetMap()->IsDungeon() &&
+                              (!exit.Operation ? !Bound(p) :
+                               Runtime().Cache().OperationOwner(guid) == exit.Operation && OnlyRunBinds(p, exit));
         }
         if (!colocated)
             e.Map = e.Instance = 0;
@@ -186,6 +222,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _tracked[id] = true;
+            _exits.erase(id);
+            _exitAttempts.erase(id);
             _trackedCount.store(_tracked.size(), std::memory_order_release);
         }
         return id;
@@ -220,6 +258,107 @@ public:
         }
         return added;
     }
+    std::string PrepareDungeonExit(Operation const& op, uint32 map, uint32 instance) override
+    {
+        if (!op.GroupConfirmed || op.State != OperationState::Closing || !map || !instance ||
+            op.Execution != ExecutionMode::RealGroup || op.Members.size() != 5)
+            return "exit_intent_not_confirmed";
+        auto* group = sGroupMgr->GetGroupByGUID(op.Group);
+        if (!group)
+            return "exit_owned_group_missing";
+        auto evidence = Inspect(op.Group);
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto tracked = _tracked.find(op.Group);
+            if (tracked == _tracked.end() || !tracked->second)
+                return "exit_group_ownership_changed";
+        }
+        // Identity checks below deliberately allow combat, death, and pending
+        // teleport acknowledgements; Inspect.SafeControl is for gameplay and
+        // disband, not for proving that this is still our group.
+        evidence.SafeControl = true;
+        if (!RealGroupExecutor::Owned(op, evidence))
+            return "exit_group_ownership_changed";
+        ExitEvidence exit{op.Id, map, instance};
+        Player* inside = nullptr;
+        bool awaitingNaturalRecovery = false, retryExhausted = false;
+        std::map<uint32, unsigned> attempts;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto prior = _exitAttempts.find(op.Group);
+            if (prior != _exitAttempts.end())
+                attempts = prior->second;
+        }
+        // Validate every participant before requesting even one teleport.
+        for (auto const& member : op.Members)
+        {
+            auto* p = Find(member.Guid);
+            if (!Controlled(p) || p->GetGroup() != group || p->GetOriginalGroup() ||
+                p->GetGroupInvite() || p->GetSession()->GetAccountId() != member.Account ||
+                p->GetGuildId() != op.Guild || member.Guild != op.Guild || p->GetTeamId() != op.Faction ||
+                Runtime().Cache().OperationOwner(member.Guid) != op.Id ||
+                p->InBattleground() || p->InArena() || p->InBattlegroundQueue() ||
+                sLFGMgr->GetState(p->GetGUID()) != lfg::LFG_STATE_NONE ||
+                p->GetDungeonDifficulty() != DUNGEON_DIFFICULTY_NORMAL)
+                return "exit_member_missing_or_control_changed";
+            // Do not touch permanent, extended, heroic or unrelated binds.
+            if (!OnlyRunBinds(p, exit))
+                return "exit_foreign_or_permanent_binding";
+            if (p->IsBeingTeleported() || !p->IsInWorld() || !p->GetMap())
+                return "exit_waiting_teleport_ack_or_world";
+            if (p->IsInFlight())
+                return "exit_member_in_flight";
+            if (p->GetMap()->IsDungeon())
+            {
+                if (p->GetMapId() != map || p->GetInstanceId() != instance ||
+                    p->GetMap()->GetDifficulty() != DUNGEON_DIFFICULTY_NORMAL)
+                    return "exit_member_wrong_instance";
+                if (!p->IsAlive())
+                    awaitingNaturalRecovery = true;
+                else if (attempts[member.Guid] >= 3)
+                    retryExhausted = true;
+                else if (!inside)
+                    inside = p;
+            }
+            else if (!p->IsAlive() || p->IsInCombat())
+                awaitingNaturalRecovery = true;
+        }
+        if (inside)
+        {
+            // The loaded core portal's destination, not a guessed coordinate
+            // or homebind. Reject a nested instance/BG/arena destination.
+            auto const* portal = sObjectMgr->GetGoBackTrigger(map);
+            auto const* destination = portal ? sMapStore.LookupEntry(portal->target_mapId) : nullptr;
+            if (!destination || destination->Instanceable() || portal->target_mapId == map)
+                return "exit_no_valid_outdoor_portal";
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                auto tracked = _tracked.find(op.Group);
+                if (tracked == _tracked.end() || !tracked->second)
+                    return "exit_group_ownership_changed";
+                ++_exitAttempts[op.Group][inside->GetGUID().GetCounter()];
+            }
+            // At most one request per scheduler turn, three per member.
+            // TeleportTo performs
+            // normal map access, script, combat and session transfer handling.
+            // Its boolean is NOT an arrival acknowledgement.
+            return inside->TeleportTo(portal->target_mapId, portal->target_X, portal->target_Y,
+                                      portal->target_Z, portal->target_Orientation)
+                       ? "exit_teleport_requested" : "exit_teleport_rejected";
+        }
+        if (retryExhausted)
+            return "exit_retry_budget_exhausted_manual_recovery";
+        if (awaitingNaturalRecovery)
+            return "exit_waiting_natural_death_or_combat_recovery";
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto tracked = _tracked.find(op.Group);
+            if (tracked == _tracked.end() || !tracked->second)
+                return "exit_group_ownership_changed";
+            _exits[op.Group] = exit;
+        }
+        return "";
+    }
     bool Disband(uint32 id) override
     {
         auto e = Inspect(id);
@@ -236,7 +375,11 @@ public:
             if (!c || c->AccountId != m.Account || !c->GroupGuid.IsEmpty())
                 return false;
             auto* p = Find(m.Guid);
-            if (p && (p->GetGroup() || p->GetOriginalGroup()))
+            if (op.GroupConfirmed && !p)
+                return false;
+            if (p && (p->GetGroup() || p->GetOriginalGroup() ||
+                      (op.Group && (p->IsBeingTeleported() || !p->IsInWorld() || !p->GetMap() ||
+                                    p->GetMap()->IsDungeon()))))
                 return false;
         }
         return true;
@@ -246,6 +389,8 @@ private:
     uint32 _pilot = 0, _realmExpansion = 0;
     mutable std::mutex _mutex;
     std::map<uint32, bool> _tracked;
+    std::map<uint32, ExitEvidence> _exits;
+    std::map<uint32, std::map<uint32, unsigned>> _exitAttempts;
     std::atomic<std::size_t> _trackedCount{0};
     uint32 _addingGroup = 0, _addingMember = 0;
 } port;

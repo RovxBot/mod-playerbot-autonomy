@@ -13,6 +13,7 @@
 #include "GuildMgr.h"
 #include "Item.h"
 #include "LFGMgr.h"
+#include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -428,6 +429,15 @@ void OperationRuntime::Read(uint64 id)
                 _pending.reset();
                 _before.reset();
             }
+            if (durable.Execution == ExecutionMode::RealGroup &&
+                (!_operations.count(id) || _operations.at(id).Revision != durable.Revision))
+            {
+                LOG_INFO("module", "autonomy_expedition id={} guild={} group={} state={} revision={} age_s={} "
+                         "deadline={} succeeded={} reason={}", id, durable.Guild, durable.Group,
+                         OperationStateName(durable.State), durable.Revision,
+                         _now >= durable.CreatedAt ? _now - durable.CreatedAt : 0,
+                         durable.Deadline, durable.Succeeded, durable.Reason);
+            }
             if (Terminal(durable.State))
             {
                 Runtime().Cache().ReleaseOperation(id);
@@ -544,7 +554,8 @@ bool OperationRuntime::Authorize(DcAutonomy::Permit const& p, bool consume)
         return false;
     if (op.Execution != ExecutionMode::RealGroup || !op.GroupConfirmed || op.Group != p.group ||
         op.Leader != p.leader || Terminal(op.State) || op.State == OperationState::Closing ||
-        op.State == OperationState::Recovering || _now >= op.Deadline || _now >= op.LeaseUntil || !Validate(op))
+        op.State == OperationState::Recovering || _now >= op.Deadline || _now >= op.LeaseUntil ||
+        (_permitConsumed && _runDeadline && _now >= _runDeadline) || !Validate(op))
         return false;
     auto guids = ParticipantGuids(op);
     if (!std::equal(guids.begin(), guids.end(), p.members.begin()))
@@ -556,6 +567,12 @@ bool OperationRuntime::Authorize(DcAutonomy::Permit const& p, bool consume)
         if (_permitConsumed)
             return false;
         _permitConsumed = true;
+        // Freeze the active-run budget at start. The proposal's immutable
+        // absolute cap still bounds assembly + execution. The provider checks
+        // this authorization on every world update, even while SQL is pending.
+        _runDeadline = ActiveRunDeadline(_now, op.Deadline, _settings.RunSeconds);
+        LOG_INFO("module", "autonomy_expedition_start id={} guild={} group={} map={} instance={} run={} deadline={}",
+                 op.Id, op.Guild, op.Group, p.map, p.instance, p.nonce, _runDeadline);
     }
     return true;
 }
@@ -614,6 +631,35 @@ Operation OperationRuntime::CloseReal(Operation const& current)
             _decision = "manual_core_creation_not_confirmed_before_group_loss";
         return next;
     }
+#if AUTONOMY_DC_BRIDGE
+    // Only the exact consumed and quiescent executor permit authorizes
+    // evacuation. A recovered group without a process-local receipt is not
+    // eligible, nor is a merely proposed/partially entered group.
+    if (_settings.AutoExit && live.Id && _permit && _permitConsumed &&
+        _permit->operation == current.Id && _permit->group == current.Group)
+    {
+        if (current.State != OperationState::Closing)
+        {
+            next.State = OperationState::Closing;
+            next.Reason = "reconcile_dungeon_exit";
+            return next;
+        }
+        auto reason = Groups().PrepareDungeonExit(current, _permit->map, _permit->instance);
+        auto outcome = reason.empty() ? "exit_confirmed" : reason;
+        if (_lastExitOperation != current.Id || _lastExitReason != outcome)
+        {
+            _lastExitOperation = current.Id;
+            _lastExitReason = outcome;
+            LOG_INFO("module", "autonomy_expedition_exit id={} guild={} map={} instance={} outcome={}",
+                     current.Id, current.Guild, _permit->map, _permit->instance, outcome);
+        }
+        if (!reason.empty())
+        {
+            _decision = reason;
+            return next;
+        }
+    }
+#endif
     ++_groupCalls;
     auto cleaned = RealGroupExecutor(Groups()).Cleanup(current);
     _decision = cleaned.Reason;
@@ -622,7 +668,9 @@ Operation OperationRuntime::CloseReal(Operation const& current)
         if (_groupAbsenceReady.erase(current.Id))
         {
             next.State = current.Succeeded ? OperationState::Completed : OperationState::Cancelled;
-            next.Reason = cleaned.Reason;
+            // The journal/terminal row retain the actual run outcome rather
+            // than replacing a timeout or encounter failure with "cleaned".
+            next.Reason = current.Reason;
             _cooldownUntil = _now + _settings.CooldownSeconds;
         }
         else
@@ -645,13 +693,27 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
         {
             _lastRealOperation = current.Id;
             _lastRealReason = reason;
+#if AUTONOMY_DC_BRIDGE
+            if (_permit && _permit->operation == current.Id && _permitConsumed)
+                LOG_INFO("module", "autonomy_expedition_stop id={} guild={} map={} instance={} run={} "
+                         "encounters_mask={} required_mask={} objectives={} reason={}", current.Id, current.Guild,
+                         _permit->map, _permit->instance, _permit->nonce, _lastDungeonStatus.encounters,
+                         _lastDungeonStatus.requiredEncounters, _lastDungeonStatus.objectives, reason);
+#endif
         }
         next.Reason = std::move(reason);
     };
     bool enabled = _settings.Enabled && !_settings.DryRun && _settings.AssembleGroups && !_settings.KillSwitch;
     bool closing =
         recovering || current.State == OperationState::Closing || current.State == OperationState::Recovering;
-    if (!closing && (!enabled || _now >= current.Deadline || _now >= current.LeaseUntil))
+    bool runExpired = false;
+#if AUTONOMY_DC_BRIDGE
+    runExpired = _permit && _permitConsumed && _permit->operation == current.Id &&
+                 _runDeadline && _now >= _runDeadline;
+#endif
+    if (!closing && runExpired)
+        change(OperationState::Closing, "dungeon_hard_run_timeout");
+    else if (!closing && (!enabled || _now >= current.Deadline || _now >= current.LeaseUntil))
         change(OperationState::Closing, enabled ? "real_operation_timeout" : "real_feature_disabled");
     else if (closing)
         next = CloseReal(current);
@@ -732,6 +794,7 @@ Operation OperationRuntime::AdvanceReal(Operation const& current, bool recoverin
                         std::copy(guids.begin(), guids.end(), p.members.begin());
                         _permit = p;
                         _permitConsumed = false;
+                        _runDeadline = 0;
                     }
                     // An accepted start is never retried. A delayed SQL ack cannot
                     // create another run or consume a second permit.
@@ -953,6 +1016,7 @@ void OperationRuntime::Stop()
     BridgeOwnerRuntime.compare_exchange_strong(expected, nullptr);
     _permit.reset();
     _permitConsumed = false;
+    _runDeadline = 0;
 #endif
     _creationAllowed = 0;
     _restartGroups.clear();
@@ -980,10 +1044,12 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
         << " operations=" << _operations.size() << " pending_write=" << bool(_pending) << " queries=" << _queries
         << " writes=" << _writes << " failures=" << _failures << " lease_conflicts=" << _conflicts
         << " group_checks=" << _groupCalls << " real_gate=" << _settings.AssembleGroups
+        << " auto_exit=" << _settings.AutoExit
         << " trusted_gate=" << _settings.TrustedDungeon << " kill_switch=" << _settings.KillSwitch
         << " pilot_profile=" << _settings.PilotProfile << " pilot_guild=" << _settings.PilotGuild
         << " realm_max_expansion=" << _settings.RealmMaxExpansion
         << " last_real_id=" << _lastRealOperation << " last_real_reason=" << _lastRealReason
+        << " last_exit_id=" << _lastExitOperation << " last_exit_reason=" << _lastExitReason
         << " recoveries=" << _recoveries << " ticks=" << _ticks << " last_tick_us=" << _lastTickUs
         << " max_tick_us=" << _maxTickUs << " decision=" << _decision;
     uint32 reserved = 0;
@@ -1008,6 +1074,7 @@ std::string OperationRuntime::Diagnose(uint32 guild) const
     out << " reserved=" << reserved;
 #if AUTONOMY_DC_BRIDGE
     out << " dc_state=" << DcAutonomy::StateName(_lastDungeonStatus.state)
+        << " dc_run_deadline=" << _runDeadline
         << " dc_operation=" << _lastDungeonStatus.operation << " dc_run=" << _lastDungeonStatus.run
         << " dc_map=" << _lastDungeonStatus.map << " dc_instance=" << _lastDungeonStatus.instance
         << " dc_encounters=" << _lastDungeonStatus.encounters

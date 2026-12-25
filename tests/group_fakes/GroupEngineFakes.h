@@ -71,8 +71,11 @@ struct Map
         DENIED
     };
     bool Dungeon = false;
+    Difficulty DifficultyId = DUNGEON_DIFFICULTY_NORMAL;
+    Difficulty GetDifficulty() const { return DifficultyId; }
     bool IsDungeon() const { return Dungeon; }
 };
+inline unsigned TeleportCalls = 0;
 struct Player
 {
     struct Item
@@ -84,7 +87,11 @@ struct Player
     Item* GetItemByPos(uint8, uint8 slot) { return Equipment.at(slot).Present ? &Equipment.at(slot) : nullptr; }
     uint32 Id = 0, Guild = 23, Team = 0, Level = 80, MapId = 0, InstanceId = 0;
     bool Human = false, Self = false, Gm = false, HasAI = true, World = true, Alive = true;
+    bool AcceptTeleport = true;
     bool Combat = false, Teleport = false, Flight = false, Bg = false, Arena = false, Queue = false, Bound = false;
+    uint32 BoundMap = 389, BoundInstance = 88;
+    Difficulty BoundDifficulty = DUNGEON_DIFFICULTY_NORMAL;
+    bool PermanentBind = false, ExtendedBind = false;
     Difficulty DungeonDifficulty = DUNGEON_DIFFICULTY_NORMAL, RaidDifficulty = RAID_DIFFICULTY_10MAN_NORMAL;
     Group* Party = nullptr;
     Group* Original = nullptr;
@@ -114,6 +121,14 @@ struct Player
     uint32 GetTeamId() const { return Team; }
     Difficulty GetDungeonDifficulty() const { return DungeonDifficulty; }
     Difficulty GetRaidDifficulty() const { return RaidDifficulty; }
+    bool TeleportTo(uint32 map, float, float, float, float)
+    {
+        ++TeleportCalls;
+        if (!AcceptTeleport || map != 1)
+            return false;
+        Teleport = true; // Test must acknowledge actual arrival separately.
+        return true;
+    }
 };
 inline constexpr uint8 INVENTORY_SLOT_BAG_0 = 255, EQUIPMENT_SLOT_MAINHAND = 15;
 inline constexpr uint8 EQUIPMENT_SLOT_START = 0, EQUIPMENT_SLOT_END = 19;
@@ -200,7 +215,11 @@ public:
             Observer->OnDisband(this);
         for (auto s : Slots)
         {
-            Players.at(s.guid.Id).Party = nullptr;
+            auto& p = Players.at(s.guid.Id);
+            // Model ordinary GROUP_LEAVE for normal nonpermanent binds.
+            if (!p.PermanentBind && !p.Location.Dungeon)
+                p.Bound = false;
+            p.Party = nullptr;
             Cache.Entries[s.guid.Id].GroupGuid = {};
         }
         Groups.Groups.erase(Id);
@@ -208,11 +227,29 @@ public:
     }
 };
 inline void GroupMgr::AddGroup(Group* g) { Groups[g->Id] = g; }
+struct InstanceSave
+{
+    uint32 Map = 389, Instance = 88;
+    Difficulty DifficultyId = DUNGEON_DIFFICULTY_NORMAL;
+    uint32 GetMapId() const { return Map; }
+    uint32 GetInstanceId() const { return Instance; }
+    Difficulty GetDifficulty() const { return DifficultyId; }
+};
+struct InstancePlayerBind
+{
+    InstanceSave* save;
+    bool perm, extended;
+};
 struct InstanceSaveMgr
 {
-    std::vector<int> PlayerGetBoundInstances(ObjectGuid id, Difficulty)
+    InstanceSave Save;
+    std::map<uint32, InstancePlayerBind> PlayerGetBoundInstances(ObjectGuid id, Difficulty difficulty)
     {
-        return Players.at(id.Id).Bound ? std::vector<int>{1} : std::vector<int>{};
+        auto const& p = Players.at(id.Id);
+        if (!p.Bound || difficulty != p.BoundDifficulty)
+            return {};
+        Save = {p.BoundMap, p.BoundInstance, p.BoundDifficulty};
+        return {{p.BoundMap, {&Save, p.PermanentBind, p.ExtendedBind}}};
     }
 };
 inline InstanceSaveMgr Saves;
@@ -260,6 +297,30 @@ struct MapManager
         return Allowed && map == 389 ? Map::CAN_ENTER : Map::DENIED;
     }
 };
+struct AreaTriggerTeleport
+{
+    uint32 target_mapId = 1;
+    float target_X = 1, target_Y = 2, target_Z = 3, target_Orientation = 0;
+};
+struct FakeObjectMgr
+{
+    bool PortalPresent = true;
+    AreaTriggerTeleport Portal;
+    AreaTriggerTeleport const* GetGoBackTrigger(uint32 map) const { return PortalPresent && map == 389 ? &Portal : nullptr; }
+};
+inline FakeObjectMgr Objects;
+#define sObjectMgr (&Objects)
+struct MapEntry
+{
+    bool Instanced = false;
+    bool Instanceable() const { return Instanced; }
+};
+struct FakeMapStore
+{
+    MapEntry Outdoor, Instance{true};
+    MapEntry const* LookupEntry(uint32 map) const { return map == 1 ? &Outdoor : map == 389 ? &Instance : nullptr; }
+};
+inline FakeMapStore sMapStore;
 inline MapManager Maps;
 #define sMapMgr (&Maps)
 namespace PlayerbotAutonomy
