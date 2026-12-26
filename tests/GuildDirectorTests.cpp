@@ -41,17 +41,17 @@ int main()
     Port growth;
     GuildDirector growing(growth);
     auto small = settings;
-    small.Target = 2;
+    small.Target = 4;
     growing.Configure(small);
     growth.Step(growing, 80);
-    assert(growth.Creates == 2);
+    assert(growth.Creates == 4);
     growing.Configure(settings);
     growth.Step(growing, 200);
     assert(growth.Creates == 8);
     unsigned balanced = 0;
     for (auto const& item : growth.Ledger)
         balanced += item.second.Faction == 0;
-    assert(balanced == 4);  // A two-guild canary growing to eight must remain 4/4.
+    assert(balanced == 4);  // A four-guild canary growing to eight must remain 4/4.
     // Existing human guild membership never becomes a founder; no adoption API exists.
     auto c = port.Bots.at(20);
     c.Enrollment.Guild = 1;
@@ -100,9 +100,57 @@ int main()
     recovery.Bots[1].Enrollment.State = EnrollmentState::Pending;
     recovery.Ledger[1].StageVerified = true;
     GuildDirector restart(recovery);
-    restart.Configure(settings);
+    auto recoverySettings = settings;
+    recoverySettings.Target = 1;
+    restart.Configure(recoverySettings);
     recovery.Step(restart, 2);
     assert(recovery.Confirms == 1 && recovery.Creates == 0);
+    // Temporary login/control evidence prevents governance but does not create
+    // permanent quarantine. True human membership must still revoke it.
+    recovery.Safe = false;
+    recovery.UnsafeReason = "bot_session_transition";
+    recovery.Step(restart, 6);
+    recovery.Flush();
+    assert(recovery.Ledger[1].Phase == GuildPhase::Managed);
+    recovery.Safe = true;
+    recovery.Step(restart, 4);
+    assert(recovery.Ledger[1].Phase == GuildPhase::Managed);
+    // A previously managed quarantine needs opt-in, exact legacy reason and
+    // current ownership. A true human-control reason is never auto-restored.
+    Port legacy;
+    legacy.Ledger[1] = {1, 1, 101, 0, 101, GuildPhase::Quarantined, "Ashen Vanguard", "human_controlled_member"};
+    legacy.Ledger[1].StageVerified = true;
+    legacy.Ledger[1].PreviouslyManaged = true;
+    legacy.Bots[1].Enrollment.Guild = 101;
+    legacy.Bots[1].Enrollment.State = EnrollmentState::Persistent;
+    GuildDirector resume(legacy);
+    auto resumeSettings = settings;
+    resumeSettings.Target = 1;
+    resume.Configure(resumeSettings);
+    legacy.Step(resume, 6);
+    assert(!legacy.Resumes);
+    resumeSettings.ResumeTransientQuarantine = true;
+    resumeSettings.DryRun = true;
+    resume.Configure(resumeSettings);
+    legacy.Step(resume, 6);
+    assert(!legacy.Resumes);
+    resumeSettings.DryRun = false;
+    resume.Configure(resumeSettings);
+    legacy.Safe = false;
+    legacy.Step(resume, 6);
+    assert(!legacy.Resumes);
+    legacy.Safe = true;
+    legacy.Ledger[1].Reason = "active_human_controlled_member";
+    legacy.Step(resume, 6);
+    assert(!legacy.Resumes);
+    legacy.Ledger[1].Reason = "human_controlled_member";
+    legacy.Ledger[1].PreviouslyManaged = false;
+    legacy.Step(resume, 6);
+    assert(!legacy.Resumes);
+    legacy.Ledger[1].PreviouslyManaged = true;
+    legacy.Step(resume, 6);
+    assert(legacy.Resumes == 1 && legacy.Ledger[1].Phase == GuildPhase::Managed && !legacy.Creates);
+    recovery.UnsafeReason = "human_or_addclass_member";
     // Human membership revokes governance but does not release enrollment.
     recovery.Safe = false;
     recovery.Step(restart, 3);

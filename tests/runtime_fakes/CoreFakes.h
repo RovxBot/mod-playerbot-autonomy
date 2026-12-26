@@ -156,6 +156,8 @@ struct PlayerbotAI
     static bool IsHeal(Player*, bool = false);
     static bool IsDps(Player*, bool = false);
     uint32 GetEquipGearScore(Player*) const { return ItemLevel; }
+    Player* Master = nullptr;
+    Player* GetMaster() const { return Master; }
     bool HasGameClientMaster() const { return HumanMaster; }
 };
 struct Player

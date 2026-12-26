@@ -32,6 +32,10 @@ PlayerbotAutonomy.GuildDirector.Enable = 0
 # 1 makes automatic director work read-only. Explicit approved recovery uses
 # its separate AllowGuildRecoveryCommands write gate; see the recovery runbook.
 PlayerbotAutonomy.GuildDirector.DryRun = 1
+# Opt-in repair of legacy human_controlled_member quarantines only: previous
+# MANAGED receipt, exact founding proof and currently safe persistent roster.
+# No adoption, guild API, enrollment changes, or writes in DryRun.
+PlayerbotAutonomy.GuildDirector.ResumeTransientQuarantine = 0
 # 0..64 slots; quarantined/uncertain intents consume their slot until reviewed.
 PlayerbotAutonomy.GuildDirector.GuildCount = 8
 # Target floor(GuildCount * percent / 100) Alliance intents; fill the missing

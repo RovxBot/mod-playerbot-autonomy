@@ -153,6 +153,7 @@ void GuildRuntime::Load()
                 m.StageRevision = f[8].Get<uint64>();
                 m.StageRequest = f[9].Get<std::string>();
                 m.StageVerified = f[10].Get<uint64>() != 0;
+                m.PreviouslyManaged = f[11].Get<uint64>() != 0;
                 if (!m.Slot || m.Slot > 64 || !m.Founder || !m.Account || m.Faction > 1)
                 {
                     _loaded = false;
@@ -335,17 +336,28 @@ GuildView GuildRuntime::InspectOwnership(GuildIntent const& m, bool recovery) co
         view.Reason = "membership_cap_exceeded";
         return view;
     }
+    // A login can publish a dedicated bot's Player before its AI and random
+    // holder are registered. A missing AI is not durable evidence of a human.
+    // Inspect the entire roster so a transition cannot mask an actual human,
+    // wrong faction, or other ownership conflict later in the iteration.
+    std::string transient;
     for (auto const& item : guild->GetUnorderedMembers())
     {
         auto guid = ObjectGuid::Create<HighGuid::Player>(item.first);
-        if (sWorldSessionMgr->FindSession(sCharacterCache->GetCharacterAccountIdByGuid(guid)))
+        auto* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
+        if (!entry || !entry->AccountId)
         {
-            view.Reason = "human_account_session";
-            return view;
+            transient = "member_snapshot_stale";
+            continue;
         }
-        if (!sRandomPlayerbotMgr.IsDedicatedRandomAccount(sCharacterCache->GetCharacterAccountIdByGuid(guid)))
+        if (!sRandomPlayerbotMgr.IsDedicatedRandomAccount(entry->AccountId))
         {
             view.Reason = "human_or_addclass_member";
+            return view;
+        }
+        if (sWorldSessionMgr->FindSession(entry->AccountId))
+        {
+            view.Reason = "human_account_session";
             return view;
         }
         if (sCharacterCache->GetCharacterTeamByGuid(guid) != m.Faction)
@@ -353,13 +365,45 @@ GuildView GuildRuntime::InspectOwnership(GuildIntent const& m, bool recovery) co
             view.Reason = "mixed_faction_membership";
             return view;
         }
+        if (entry->GuildId != m.Guild)
+            transient = "member_snapshot_stale";
         auto* player = ObjectAccessor::FindConnectedPlayer(guid);
-        if (player && (IsRealPlayer(player) || IsSelfBot(player) || !GET_PLAYERBOT_AI(player) ||
-                       GET_PLAYERBOT_AI(player)->HasGameClientMaster()))
+        if (!player)
+            continue;
+        auto* ai = GET_PLAYERBOT_AI(player);
+        if (!ai || !player->GetSession() || player->GetSession()->GetAccountId() != entry->AccountId)
         {
-            view.Reason = "human_controlled_member";
+            transient = "bot_session_transition";
+            continue;
+        }
+        if (IsRealPlayer(player) || IsSelfBot(player))
+        {
+            view.Reason = "active_human_controlled_member";
             return view;
         }
+        if (ai->HasGameClientMaster())
+        {
+            // HasGameClientMaster also calls IsRealPlayer on the master.
+            // The same transitional AI gap can occur on a dedicated bot leader.
+            auto* master = ai->GetMaster();
+            auto* session = master ? master->GetSession() : nullptr;
+            if (master && !GET_PLAYERBOT_AI(master) &&
+                (!session || (sRandomPlayerbotMgr.IsDedicatedRandomAccount(session->GetAccountId()) &&
+                              !sWorldSessionMgr->FindSession(session->GetAccountId()))))
+            {
+                transient = "bot_session_transition";
+                continue;
+            }
+            view.Reason = "active_human_controlled_member";
+            return view;
+        }
+        if (sRandomPlayerbotMgr.GetPlayerBot(guid) != player)
+            transient = "bot_session_transition";
+    }
+    if (!transient.empty())
+    {
+        view.Reason = std::move(transient);
+        return view;
     }
     if (!m.StageVerified)
     {
@@ -376,6 +420,45 @@ GuildView GuildRuntime::InspectOwnership(GuildIntent const& m, bool recovery) co
     view.Safe = true;
     view.Reason = "explicit_managed_ownership_verified";
     return view;
+}
+bool GuildRuntime::ResumeTransient(GuildIntent const& m)
+{
+    auto const& settings = _director.Settings();
+    if (!Ready() || !settings.Enabled || settings.DryRun || !settings.ResumeTransientQuarantine ||
+        m.Phase != GuildPhase::Quarantined || m.Reason != "human_controlled_member" ||
+        !m.PreviouslyManaged || !m.StageVerified || !m.Guild)
+        return false;
+    auto view = InspectOwnership(m, true);
+    if (!view.Safe || !view.Members)
+        return false;
+    auto* guild = sGuildMgr->GetGuildById(m.Guild);
+    if (!guild)
+        return false;
+    for (auto const& member : guild->GetUnorderedMembers())
+    {
+        auto record = Runtime().Cache().Get(member.first);
+        auto guid = ObjectGuid::Create<HighGuid::Player>(member.first);
+        if (!record.IdentityValid || record.State != EnrollmentState::Persistent || record.Guild != m.Guild ||
+            record.Account != sCharacterCache->GetCharacterAccountIdByGuid(guid))
+            return false;
+    }
+    // No guild or character mutation. The separate SQL CAS requires the prior
+    // managed journal, founding receipt and full persistent DB roster as well.
+    _transaction.emplace(_store.ResumeTransient(m, view.Members));
+    _transaction->AfterComplete(
+        [this, slot = m.Slot, guildId = m.Guild](bool success)
+        {
+            if (!success)
+            {
+                ++_failures;
+                _retry = 5000;
+            }
+            LOG_INFO("module", "autonomy guild_resume slot={} guild={} transaction_ack={}; readback required",
+                     slot, guildId, success);
+            _needLoad = true;
+            _loaded = false;
+        });
+    return true;
 }
 bool GuildRuntime::Submit(GuildIntent const& m, EnrollmentRecord const& before, EnrollmentRequest action)
 {
@@ -597,6 +680,9 @@ std::string GuildRuntime::Audit(uint32 id) const
             auto view = Inspect(item.second);
             out << " phase=" << PhaseName(item.second.Phase) << " ownership_reason=" << item.second.Reason
                 << " reason=" << view.Reason;
+            if (item.second.Phase == GuildPhase::Quarantined && item.second.Reason == "human_controlled_member")
+                out << " previously_managed=" << item.second.PreviouslyManaged
+                    << " resume_world_proof=" << InspectOwnership(item.second, true).Reason;
             return out.str();
         }
     return out.str() + " managed=false reason=no_explicit_ownership_record; never_adopted";
