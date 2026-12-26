@@ -80,14 +80,14 @@ class GuildMySQLTests(enrollment.EnrollmentMySQLTests):
         self.transition('STAGE','ABSENT',0,request=request,actor='RECRUITMENT',actor_guid=1,reason='director founding slot 1')
         with self.connection.cursor() as cur:
             cur.execute(SQL['Load'])
-            self.assertEqual(cur.fetchone()[-1],1)
+            self.assertEqual(cur.fetchone()[10],1)
     def test_admin_pending_is_not_a_director_stage_receipt(self):
         request='00000001-0000-0001-1001-000000000000'
         self.guild_write('PLANNED')
         self.transition('STAGE','ABSENT',0,request=request,reason='director founding slot 1')
         with self.connection.cursor() as cur:
             cur.execute(SQL['Load'])
-            self.assertEqual(cur.fetchone()[-1],0)
+            self.assertEqual(cur.fetchone()[10],0)
 
     def test_journal_upgrade_preserves_receipts_and_replays(self):
         self.guild_write('PLANNED')
@@ -119,3 +119,71 @@ class GuildMySQLTests(enrollment.EnrollmentMySQLTests):
                                   "WHERE slot=1 AND phase='QUARANTINED'"), (2,))
         with self.assertRaises(self.driver.MySQLError):
             self.guild_write('MANAGED', before='CREATING', guild=7)
+
+    def test_resume_only_previously_managed_persistent_roster(self):
+        request = '00000001-0000-0001-1001-000000000000'
+        self.guild_write('PLANNED')
+        self.transition('STAGE', 'ABSENT', 0, request=request, actor='RECRUITMENT',
+                        actor_guid=1, reason='director founding slot 1')
+        self.transition('STAGE', 'ABSENT', 0, guid=2, guild=7)
+        self.guild_write('CREATING', before='PLANNED')
+        with self.connection.cursor() as cur:
+            cur.execute("INSERT INTO guild VALUES(7,1,'Ashen Vanguard')")
+            cur.execute("INSERT INTO guild_member VALUES(1,7),(2,7)")
+        self.connection.commit()
+        self.guild_write('MANAGED', before='CREATING', guild=7)
+        self.transition('CONFIRM', 'PENDING', 1, guild=7)
+        self.transition('CONFIRM', 'PENDING', 1, guild=7, guid=2)
+        self.guild_write('QUARANTINED', before='MANAGED', guild=7)
+        with self.connection.cursor() as cur:
+            cur.execute("UPDATE playerbot_autonomy_guild SET reason='human_controlled_member'")
+            cur.execute(SQL['Load'])
+            self.assertEqual(cur.fetchone()[10:12], (1, 1))
+        self.connection.commit()
+        args = (1, 7, 1, 100, 0, 0, request, 'Ashen Vanguard', 2)
+        def resume(values=args):
+            try:
+                self.connection.begin()
+                with self.connection.cursor() as cur:
+                    cur.execute(SQL['ResumeTransient'].replace('?', '%s'), values)
+                    cur.execute(SQL['Audit'].replace('?', '%s'),
+                                (1, 'MANAGED', 7, 'recovered_transient_member_control'))
+                self.connection.commit()
+            except self.driver.MySQLError:
+                self.connection.rollback()
+                raise
+
+        for wrong in (args[:-1] + (1,), args[:1] + (8,) + args[2:]):
+            with self.assertRaises(self.driver.MySQLError):
+                resume(wrong)
+        faults = [
+            ("UPDATE playerbot_autonomy_guild SET reason='active_human_controlled_member'",
+             "UPDATE playerbot_autonomy_guild SET reason='human_controlled_member'"),
+            ("UPDATE playerbot_autonomy_guild_audit SET guild_id=8 WHERE phase='MANAGED'",
+             "UPDATE playerbot_autonomy_guild_audit SET guild_id=7 WHERE phase='MANAGED'"),
+            ("UPDATE characters SET race=2 WHERE guid=2", "UPDATE characters SET race=1 WHERE guid=2"),
+            ("UPDATE characters SET account=999 WHERE guid=2", "UPDATE characters SET account=100 WHERE guid=2"),
+            ("UPDATE playerbot_autonomy_enrollment SET state='PENDING' WHERE character_guid=2",
+             "UPDATE playerbot_autonomy_enrollment SET state='PERSISTENT' WHERE character_guid=2"),
+            ("UPDATE playerbot_autonomy_enrollment_audit SET guild_id=8 WHERE character_guid=2 AND event='CONFIRM'",
+             "UPDATE playerbot_autonomy_enrollment_audit SET guild_id=7 WHERE character_guid=2 AND event='CONFIRM'"),
+        ]
+        for fault, restore in faults:
+            with self.connection.cursor() as cur:
+                cur.execute(fault)
+            self.connection.commit()
+            with self.assertRaises(self.driver.MySQLError):
+                resume()
+            with self.connection.cursor() as cur:
+                cur.execute(restore)
+            self.connection.commit()
+        self.assertEqual(self.row("SELECT phase FROM playerbot_autonomy_guild"), ('QUARANTINED',))
+        resume()
+        self.assertEqual(self.row("SELECT phase,reason FROM playerbot_autonomy_guild"),
+                         ('MANAGED', 'recovered_transient_member_control'))
+        self.assertEqual(self.row("SELECT COUNT(*) FROM playerbot_autonomy_enrollment WHERE state='PERSISTENT'"),
+                         (2,))
+        self.assertEqual(self.row("SELECT COUNT(*) FROM guild_member WHERE guildid=7"), (2,))
+        with self.assertRaises(self.driver.MySQLError):
+            resume()
+        self.assertEqual(self.row("SELECT COUNT(*) FROM playerbot_autonomy_guild_audit"), (5,))

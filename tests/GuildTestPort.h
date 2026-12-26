@@ -8,6 +8,8 @@ using namespace PlayerbotAutonomy;
 struct Port : GuildPort
 {
     bool Loaded = true, Safe = true, StageWorks = true, DurableGuild = true, SaveWorks = true, CreateWorks = true;
+    std::string UnsafeReason = "human_or_addclass_member";
+    unsigned Resumes = 0;
     unsigned Writes = 0, Stages = 0, Creates = 0, Confirms = 0, Logins = 0;
     uint32_t Reserved = 0;
     std::map<uint32_t, GuildIntent> Ledger;
@@ -55,7 +57,17 @@ struct Port : GuildPort
     GuildCandidate Candidate(uint32_t guid) const override { return Bots.at(guid); }
     GuildView Inspect(GuildIntent const& m) const override
     {
-        return {m.Guild, m.Founder, 1, m.Faction, Safe, Safe ? "verified" : "human_or_addclass_member"};
+        return {m.Guild, m.Founder, 1, m.Faction, Safe, Safe ? "verified" : UnsafeReason};
+    }
+    bool ResumeTransient(GuildIntent const& m) override
+    {
+        if (!Safe || !m.StageVerified || !m.PreviouslyManaged || m.Reason != "human_controlled_member")
+            return false;
+        auto next = m;
+        next.Phase = GuildPhase::Managed;
+        next.Reason = "recovered_transient_member_control";
+        ++Resumes;
+        return Persist(next, GuildPhase::Quarantined);
     }
     bool Reserve(uint32_t guid) override
     {

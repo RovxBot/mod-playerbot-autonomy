@@ -20,6 +20,7 @@ void GuildConnection::DoPrepareStatements()
     PrepareStatement(GuildAudit, GuildSql::Audit, CONNECTION_BOTH);
     PrepareStatement(GuildCreated, GuildSql::Created, CONNECTION_BOTH);
     PrepareStatement(GuildRecover, GuildSql::Recover, CONNECTION_BOTH);
+    PrepareStatement(GuildResumeTransient, GuildSql::ResumeTransient, CONNECTION_BOTH);
 }
 bool GuildStore::Initialize(std::string const& info)
 {
@@ -60,6 +61,28 @@ TransactionCallback GuildStore::Recover(GuildIntent const& m, std::string const&
     audit->SetData(1, std::string_view("MANAGED"));
     audit->SetData(2, m.Guild);
     audit->SetData(3, m.Reason);
+    transaction->Append(audit);
+    return AsyncCommitTransaction(transaction);
+}
+TransactionCallback GuildStore::ResumeTransient(GuildIntent const& m, uint32 members)
+{
+    auto transaction = std::make_shared<Transaction<GuildConnection>>();
+    auto* stmt = Statement(GuildResumeTransient);
+    stmt->SetData(0, m.Slot);
+    stmt->SetData(1, m.Guild);
+    stmt->SetData(2, m.Founder);
+    stmt->SetData(3, m.Account);
+    stmt->SetData(4, m.Faction);
+    stmt->SetData(5, m.StageRevision);
+    stmt->SetData(6, m.StageRequest);
+    stmt->SetData(7, m.Name);
+    stmt->SetData(8, members);
+    transaction->Append(stmt);
+    auto* audit = Statement(GuildAudit);
+    audit->SetData(0, m.Slot);
+    audit->SetData(1, std::string_view("MANAGED"));
+    audit->SetData(2, m.Guild);
+    audit->SetData(3, std::string_view("recovered_transient_member_control"));
     transaction->Append(audit);
     return AsyncCommitTransaction(transaction);
 }

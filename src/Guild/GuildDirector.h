@@ -23,11 +23,11 @@ struct GuildIntent
     std::string Name, Reason;
     std::uint64_t StageRevision = 0;
     std::string StageRequest{};
-    bool StageVerified = false;
+    bool StageVerified = false, PreviouslyManaged = false;
 };
 struct GuildSettings
 {
-    bool Enabled = false, DryRun = true;
+    bool Enabled = false, DryRun = true, ResumeTransientQuarantine = false;
     std::uint32_t Target = 8, AlliancePercent = 50, MaxMembers = 70;
     std::uint32_t CandidateBudget = 16, IntervalMs = 1000, CooldownMs = 60000;
     std::uint32_t ClassMask = 0x5ff;  // WotLK playable classes 1..9 and 11.
@@ -60,6 +60,7 @@ public:
     virtual std::uint32_t NextCandidate(std::uint32_t cursor) const = 0;
     virtual GuildCandidate Candidate(std::uint32_t guid) const = 0;
     virtual GuildView Inspect(GuildIntent const& intent) const = 0;
+    virtual bool ResumeTransient(GuildIntent const& intent) = 0;
     virtual bool Reserve(std::uint32_t guid) = 0;
     virtual void Release(std::uint32_t guid) = 0;
     virtual bool Offline(std::uint32_t guid) = 0;
@@ -92,7 +93,7 @@ private:
     GuildSettings _settings;
     std::uint32_t _untilStep = 0, _cooldown = 0, _cursor = 0, _reserved = 0, _armed = 0, _created = 0;
     std::uint32_t _jobAge = 0, _jobSlot = 0, _managedCursor = 0;
-    std::uint32_t _phaseAge = 0;
+    std::uint32_t _phaseAge = 0, _resumeCursor = 0;
     unsigned _progress = 0;
     bool _loginRequested = false;
     bool _createAttempted = false;

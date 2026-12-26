@@ -646,12 +646,56 @@ void TestRecovery(GuildStore& store, EnrollmentStore& enrollment)
                ->Fetch()[0]
                .Get<std::string>() == untouched);
     assert(Scalar(store, "SELECT COUNT(*) FROM guild WHERE guildid IN (23,24)") == 2);
+    // Login publishes Player before its AI attaches. No permanent quarantine,
+    // but the guild must not be considered safe while control is uncertain.
+    FakePlayer.Online = true;
+    FakePlayer.HasAI = false;
+    assert(runtime.Inspect(runtime.Intents().at(1)).Reason == "bot_session_transition");
+    PumpGuild(runtime);
+    assert(runtime.Intents().at(1).Phase == GuildPhase::Managed);
+    FakePlayer.HasAI = true;
+    assert(runtime.Inspect(runtime.Intents().at(1)).Safe);
+    FakePlayer.AI.HumanMaster = true;
+    assert(runtime.Inspect(runtime.Intents().at(1)).Reason == "active_human_controlled_member");
+    Player leaderInLogin;
+    leaderInLogin.Session.Account = 7;
+    leaderInLogin.HasAI = false;
+    FakePlayer.AI.Master = &leaderInLogin;
+    assert(runtime.Inspect(runtime.Intents().at(1)).Reason == "bot_session_transition");
+    leaderInLogin.Session.Account = 999;
+    assert(runtime.Inspect(runtime.Intents().at(1)).Reason == "active_human_controlled_member");
+    FakePlayer.AI.Master = nullptr;
+    FakePlayer.AI.HumanMaster = false;
+
+    // Reproduce the historical false quarantine, then exercise production
+    // prepared bindings and the opt-in resume controller on restart.
+    auto legacy = runtime.Intents().at(1);
+    runtime.Stop();
+    legacy.Phase = GuildPhase::Quarantined;
+    legacy.Reason = "human_controlled_member";
+    assert(Await(store.Save(legacy, GuildPhase::Managed)));
+    assert(!Await(store.ResumeTransient(legacy, 2)));  // count CAS rejects stale roster
+    settings.ResumeTransientQuarantine = false;
+    runtime.Configure(settings);
+    runtime.Start("disposable");
+    PumpGuild(runtime);
+    assert(runtime.Intents().at(1).Phase == GuildPhase::Quarantined);
+    settings.ResumeTransientQuarantine = true;
+    FakePlayer.HasAI = false;
+    runtime.Configure(settings);
+    PumpGuild(runtime);
+    assert(runtime.Intents().at(1).Phase == GuildPhase::Quarantined);
+    FakePlayer.HasAI = true;
+    PumpGuild(runtime);
+    assert(runtime.Intents().at(1).Phase == GuildPhase::Managed);
+    assert(runtime.Intents().at(1).Reason == "recovered_transient_member_control");
+    assert(Runtime().Cache().Get(1).Revision == 2 && FakeGuildCreates == creates);
     // Revisit QUARANTINED after recovery without erasing the original receipt.
     FakeGuildMgr.GetGuildById(23)->Leader = 14;
     PumpGuild(runtime);
     assert(runtime.Intents().at(1).Phase == GuildPhase::Quarantined);
     assert(Scalar(store, "SELECT COUNT(*) FROM playerbot_autonomy_guild_audit WHERE slot=1 AND phase='QUARANTINED'") ==
-           2);
+           3);
     assert(Runtime().Cache().ShouldBlock(1) && Runtime().Cache().Get(1).Revision == 2);
     runtime.Stop();
     Runtime().Stop();

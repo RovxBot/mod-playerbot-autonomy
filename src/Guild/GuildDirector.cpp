@@ -131,6 +131,29 @@ void GuildDirector::Update(std::uint32_t diff)
             _port.Release(_reserved);
             _reserved = 0;
         }
+    // Only revisit the exact legacy quarantine reason, and only for a
+    // previously managed guild. The port verifies the full roster and
+    // commits against durable proof; never reuse interrupted-founding recovery.
+    if (_settings.ResumeTransientQuarantine && !_settings.DryRun)
+    {
+        auto const& intents = _port.Intents();
+        auto next = intents.upper_bound(_resumeCursor);
+        while (next != intents.end() &&
+               (next->second.Phase != GuildPhase::Quarantined ||
+                next->second.Reason != "human_controlled_member" || !next->second.PreviouslyManaged))
+            ++next;
+        if (next == intents.end())
+            _resumeCursor = 0;
+        else
+        {
+            _resumeCursor = next->first;
+            if (_port.ResumeTransient(next->second))
+            {
+                _last = "transient_quarantine_recovery_queued";
+                return;
+            }
+        }
+    }
     bool auditedManaged = false;
     bool unresolved = std::any_of(_port.Intents().begin(), _port.Intents().end(),
                                   [](auto const& item) { return item.second.Phase == GuildPhase::Quarantined; });
@@ -150,7 +173,12 @@ void GuildDirector::Update(std::uint32_t diff)
             auto view = _port.Inspect(intent);
             if (!view.Safe)
             {
-                if (view.Reason == "founder_snapshot_stale")
+                // A dedicated bot may be connected before its AI/holder is
+                // attached (or during logout). Deny governance for now, not forever.
+                if (view.Reason == "founder_snapshot_stale" ||
+                    view.Reason == "member_snapshot_stale" ||
+                    view.Reason == "dedicated_account_snapshot_unavailable" ||
+                    view.Reason == "bot_session_transition")
                 {
                     Reject(view.Reason);
                     return;

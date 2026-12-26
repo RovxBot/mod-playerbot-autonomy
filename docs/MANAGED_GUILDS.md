@@ -87,6 +87,41 @@ intents that have not created a guild. A returned in-process Create may finish
 registration. Explicit recovery requires separate operator approval and exact
 founding proof; it never adopts an unrelated guild.
 
+### Dedicated bot login transitions and legacy quarantine recovery
+
+A dedicated random bot can be connected before its queued AI/holder
+registration completes. A missing AI, incomplete registration or stale
+character-cache snapshot temporarily denies governance without persisting a
+quarantine. Actual client sessions, non-dedicated accounts, selfbots,
+human-mastered bots, mixed factions and durable identity changes continue
+to fail closed. Newly observed active human AI control has the distinct
+`active_human_controlled_member` reason and is not automatically resumed.
+
+For guilds incorrectly quarantined by older builds with the exact
+`human_controlled_member` reason, set
+`PlayerbotAutonomy.GuildDirector.ResumeTransientQuarantine=1` only after
+operator review. It defaults off and respects the activities and director
+switches and automatic dry-run. One candidate is checked per director pass.
+Recovery requires a previously applied MANAGED journal entry for the same
+slot and guild, the exact founding STAGE audit/receipt, matching guild name,
+leader, founder, faction and account, a currently safe dedicated bot roster,
+and every current member's persistent enrollment plus a CONFIRM receipt for
+that guild/current enrollment revision. The transaction rechecks the durable
+roster count, identity, faction and enrollment proofs before appending a
+MANAGED receipt. No guild API or character/progression mutation occurs.
+Other quarantine reasons and incomplete proofs remain quarantined; there is
+no blanket force or adoption. An uncertain acknowledgement requires readback,
+and every subsequent action still verifies current ownership/control.
+
+Monitor `autonomy guild_resume` acknowledgements and the durable phase/reason
+(`recovered_transient_member_control`). The acknowledgement alone is not
+proof of recovery. A guild that does not pass the checks must be investigated,
+not manually forced to MANAGED. Disable the opt-in setting after the intended
+legacy repairs; it does not undo already validated recoveries. No new schema
+migration is needed for this path. Standalone and disposable-MySQL regressions
+cover the transition and recovery gates; combined build/live acceptance is
+separate.
+
 The complete managed roster is checked at action authorization and at most one
 managed roster per scheduled pass, bounded by the configured cap (hard maximum
 200). Over-cap rosters stop governance without trimming. Map threads perform no

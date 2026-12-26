@@ -14,6 +14,7 @@ enum GuildStatement : uint32
     GuildAudit,
     GuildCreated,
     GuildRecover,
+    GuildResumeTransient,
     RecruitLoad,
     RecruitInsert,
     RecruitChange,
@@ -42,6 +43,7 @@ public:
     TransactionCallback Save(GuildIntent const& intent, std::optional<GuildPhase> before);
     QueryCallback Created(GuildIntent const& intent);
     TransactionCallback Recover(GuildIntent const& intent, std::string const& founderName);
+    TransactionCallback ResumeTransient(GuildIntent const& intent, uint32 members);
 
 protected:
     MySQLConnection* CreateConnection(MySQLConnectionInfo& info) override { return new GuildConnection(info); }

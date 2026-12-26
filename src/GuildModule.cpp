@@ -37,6 +37,8 @@ private:
         s.Enabled = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Enable", false) &&
                     sConfigMgr->GetOption<bool>("PlayerbotAutonomy.GuildDirector.Enable", false);
         s.DryRun = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.GuildDirector.DryRun", true);
+        s.ResumeTransientQuarantine =
+            sConfigMgr->GetOption<bool>("PlayerbotAutonomy.GuildDirector.ResumeTransientQuarantine", false);
         s.Target = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.GuildDirector.GuildCount", 8);
         s.AlliancePercent = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.GuildDirector.AlliancePercent", 50);
         s.MaxMembers = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.GuildDirector.MaxMembers", 70);

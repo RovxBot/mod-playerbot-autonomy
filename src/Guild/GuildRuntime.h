@@ -38,6 +38,7 @@ public:
     uint32 NextCandidate(uint32 cursor) const override { return Runtime().Cache().NextGuid(cursor); }
     GuildCandidate Candidate(uint32 guid) const override;
     GuildView Inspect(GuildIntent const& intent) const override;
+    bool ResumeTransient(GuildIntent const& intent) override;
     bool Reserve(uint32 guid) override { return Runtime().RenewReservation(guid) || Runtime().Reserve(guid); }
     void Release(uint32 guid) override { Runtime().Release(guid); }
     bool Offline(uint32 guid) override { return Runtime().PrepareOffline(guid); }
