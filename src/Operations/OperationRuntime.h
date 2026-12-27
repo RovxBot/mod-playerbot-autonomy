@@ -85,6 +85,9 @@ private:
     bool _refreshOverflow = false;
     bool _planTurn = false;
     bool _catalogLogged = false;
+    uint64 _nextSchedulerReport = 0;
+    std::map<uint32, uint64> _nextGuildReport;
+    uint64 _plannerChecks = 0, _eligiblePlans = 0, _proposals = 0;
     std::set<uint32> _completeGuilds;
     std::string _decision = "disabled";
     uint64 _lastRealOperation = 0;

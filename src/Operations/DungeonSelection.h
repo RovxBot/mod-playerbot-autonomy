@@ -24,7 +24,8 @@ PartyPlan PlanCatalogParty(std::vector<RosterMember> const& roster, RosterRules 
     unavailable.Guild = guild;
     unavailable.Faction = faction;
     unavailable.Reason = "no_eligible_catalog_dungeon_or_party";
-    unsigned probes = 0;
+    unsigned probes = 0, bestRoles = 0;
+    bool haveRosterEvidence = false;
     for (auto const& profile : profiles)
     {
         auto const& route = profile.Choice;
@@ -46,9 +47,40 @@ PartyPlan PlanCatalogParty(std::vector<RosterMember> const& roster, RosterRules 
         {
             auto plan = PlanParty(candidates, constrained, guild, faction, now);
             if (!plan.Complete())
+            {
+                ++unavailable.Rejections["catalog_" + plan.Reason];
+                unsigned const roles = std::min(plan.Tanks, 1u) + std::min(plan.Healers, 1u) +
+                                       std::min(plan.Dps, 3u);
+                if (!haveRosterEvidence || roles > bestRoles ||
+                    (roles == bestRoles && plan.Considered > unavailable.Considered))
+                {
+                    haveRosterEvidence = true;
+                    bestRoles = roles;
+                    unavailable.Tanks = plan.Tanks;
+                    unavailable.Healers = plan.Healers;
+                    unavailable.Dps = plan.Dps;
+                    unavailable.Considered = plan.Considered;
+                }
+                // A member may be rejected for every profile. Report maximum
+                // per-profile counts, not a multiplied count of distinct bots.
+                for (auto const& rejected : plan.Rejections)
+                {
+                    auto& count = unavailable.Rejections["roster_" + rejected.first];
+                    count = std::max(count, rejected.second);
+                }
                 break;
+            }
             if (probes + plan.Members.size() > 30)
+            {
+                ++unavailable.Rejections["catalog_access_probe_budget"];
                 return unavailable;
+            }
+            unavailable.Tanks = plan.Tanks;
+            unavailable.Healers = plan.Healers;
+            unavailable.Dps = plan.Dps;
+            unavailable.Considered = plan.Considered;
+            haveRosterEvidence = true;
+            bestRoles = 5;
             probes += plan.Members.size();
             unavailable.CatalogCursor = route.Map;
             std::set<std::uint32_t> denied;

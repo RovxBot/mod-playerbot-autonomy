@@ -261,6 +261,13 @@ int main()
     assert(allowed.Complete() && allowed.Route.Map == 543);
     for (auto& m : bots) m.Guild = 24;
     assert(!PlanCatalogParty(bots, RosterRules{}, catalog, 23, 0, 100, 0, {}, access).Complete());
+    auto noHealer = bots;
+    for (auto& member : noHealer)
+        if (member.Role == CombatRole::Healer)
+            member.Role = CombatRole::Dps;
+    auto missing = PlanCatalogParty(noHealer, RosterRules{}, catalog, 24, 0, 100, 0, {}, access);
+    assert(!missing.Complete() && missing.Tanks == 1 && missing.Healers == 0 && missing.Dps >= 3);
+    assert(missing.Rejections.count("catalog_missing_healer"));
     auto another = PlanCatalogParty(bots, RosterRules{}, catalog, 24, 0, 100, 0, {}, access);
     assert(another.Complete() && another.Guild == 24);
     for (auto& m : bots) m.Level = 40;
