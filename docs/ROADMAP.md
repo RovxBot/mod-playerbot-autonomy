@@ -52,6 +52,10 @@ legitimate travel, entry, exit and binding-safe recovery for the next slice.
 - **Exit:** repeatable gather -> craft -> equip/deposit/sell loop with auditable item and gold accounting.
 
 ## M5 — Organised open-world groups and PvP
+- Default-off native practice duel candidate: bounded scheduling of managed guild
+  members already near the two capital gates. Standalone policy and boundary
+  tests are not live acceptance. Town assaults still need outdoor party travel,
+  combat targeting, retreat and durable group recovery.
 - Reuse the generic operation roster/lease framework for escort, defence and conflict.
 - First controlled Southshore/Tarren Mill combat scenario, opt-in and performance-capped.
 - **Exit:** squads assemble, travel, fight, retreat and recover; no permanent guard farms or harassment of real players.

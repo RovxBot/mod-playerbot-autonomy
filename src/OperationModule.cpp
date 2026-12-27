@@ -5,6 +5,7 @@
 #include "CommandScript.h"
 #include "Config.h"
 #include "Operations/OperationRuntime.h"
+#include "Social/DuelRuntime.h"
 #include "RBAC.h"
 #include "WorldScript.h"
 namespace
@@ -22,13 +23,21 @@ public:
     {
         PlayerbotAutonomy::Operations().Start(sConfigMgr->GetOption<std::string>("CharacterDatabaseInfo", ""));
     }
-    void OnUpdate(uint32 diff) override { PlayerbotAutonomy::Operations().Update(diff); }
+    void OnUpdate(uint32 diff) override
+    {
+        PlayerbotAutonomy::Operations().Update(diff);
+        PlayerbotAutonomy::UpdateDuels(diff);
+    }
     void OnAfterConfigLoad(bool reload) override
     {
         if (reload)
             Configure();
     }
-    void OnAfterUnloadAllMaps() override { PlayerbotAutonomy::Operations().Stop(); }
+    void OnAfterUnloadAllMaps() override
+    {
+        PlayerbotAutonomy::StopDuels();
+        PlayerbotAutonomy::Operations().Stop();
+    }
 
 private:
     static void Configure()
@@ -66,6 +75,24 @@ private:
         s.Rules.MaxAge = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.MaxSnapshotAgeSeconds", 30);
         s.Rules.MaxCandidates = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Operations.MaxCandidates", 512);
         PlayerbotAutonomy::Operations().Configure(s);
+        PlayerbotAutonomy::DuelSettings duel;
+        duel.Enabled = sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Enable", false) &&
+                       sConfigMgr->GetOption<bool>("PlayerbotAutonomy.Duels.Enable", false);
+        duel.IntervalSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.IntervalSeconds", 10);
+        duel.MaxConcurrent = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.MaxConcurrent", 2);
+        duel.DuelSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.DurationSeconds", 120);
+        duel.CooldownSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.CooldownSeconds", 600);
+        duel.MinLevel = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.MinLevel", 15);
+        duel.MaxLevel = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.MaxLevel", 70);
+        duel.LevelSpread = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.LevelSpread", 5);
+        duel.Radius = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.Radius", 160.0f);
+        duel.AllianceX = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.AllianceX", -9110.0f);
+        duel.AllianceY = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.AllianceY", 400.0f);
+        duel.HordeX = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.HordeX", 1380.0f);
+        duel.HordeY = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.HordeY", -4370.0f);
+        // The realm-wide expedition kill switch also stops new social events.
+        duel.Enabled = duel.Enabled && !s.KillSwitch;
+        PlayerbotAutonomy::ConfigureDuels(duel);
     }
 };
 class AutonomyOperationCommands final : public CommandScript
