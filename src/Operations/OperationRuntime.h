@@ -24,6 +24,7 @@ public:
     RosterMember Observe(uint32 guid, uint32 guild, bool managed) const;
     std::map<uint64, Operation> const& Operations() const { return _operations; }
     uint64 ScheduledJobs() const { return _queries + _writes; }
+    bool RecoveryComplete() const { return _opened && _recovered; }
     bool AuthorizeRecoveryLogin(uint32 guid);
 #if AUTONOMY_DC_BRIDGE
     bool Authorize(DcAutonomy::Permit const& permit, bool consume);
