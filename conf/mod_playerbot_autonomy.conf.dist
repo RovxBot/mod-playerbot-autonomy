@@ -140,8 +140,8 @@ PlayerbotAutonomy.Operations.MinItemLevel = 1
 PlayerbotAutonomy.Operations.MaxSnapshotAgeSeconds = 30
 PlayerbotAutonomy.Operations.MaxCandidates = 512
 
-# Optional native practice duels: managed, enrolled guild members already
-# near their capital's outdoor gate. No summons, relocation, or town assault.
+# Optional native practice duels: managed, enrolled guild members travel
+# to their faction capital gate. No summons or town assault.
 PlayerbotAutonomy.Duels.Enable = 0
 PlayerbotAutonomy.Duels.IntervalSeconds = 10
 PlayerbotAutonomy.Duels.MaxConcurrent = 2
@@ -150,6 +150,12 @@ PlayerbotAutonomy.Duels.CooldownSeconds = 600
 PlayerbotAutonomy.Duels.MinLevel = 15
 PlayerbotAutonomy.Duels.MaxLevel = 70
 PlayerbotAutonomy.Duels.LevelSpread = 5
+# Reserved ring slots and waiting positions are per faction.
+PlayerbotAutonomy.Duels.SpotsPerFaction = 4
+PlayerbotAutonomy.Duels.WaitingPerFaction = 8
+PlayerbotAutonomy.Duels.TravelSeconds = 900
+PlayerbotAutonomy.Duels.WaitSeconds = 300
+PlayerbotAutonomy.Duels.RestSeconds = 120
 # Approximate gate centres (world coordinates); native duel-area checks still apply.
 PlayerbotAutonomy.Duels.Radius = 160
 PlayerbotAutonomy.Duels.AllianceX = -9110

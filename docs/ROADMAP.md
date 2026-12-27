@@ -53,7 +53,8 @@ legitimate travel, entry, exit and binding-safe recovery for the next slice.
 
 ## M5 — Organised open-world groups and PvP
 - Default-off native practice duel candidate: bounded scheduling of managed guild
-  members already near the two capital gates. Standalone policy and boundary
+  members travelling to the two capital gates, reserving waiting positions and
+  separated rings, and returning to recover. Standalone policy and boundary
   tests are not live acceptance. Town assaults still need outdoor party travel,
   combat targeting, retreat and durable group recovery.
 - Reuse the generic operation roster/lease framework for escort, defence and conflict.

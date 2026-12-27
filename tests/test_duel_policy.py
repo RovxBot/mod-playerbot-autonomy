@@ -34,7 +34,7 @@ class DuelPolicyTests(unittest.TestCase):
                 subprocess.run([str(binary)], check=True)
                 # Exercise the actual scheduler, with core, guild and lease
                 # adapters replaced by deterministic boundary fakes.
-                for header in ("BotDuel", "Guild", "GuildMgr", "Guild/GuildRuntime",
+                for header in ("BotDuel", "BotDuelTravel", "Guild", "GuildMgr", "Guild/GuildRuntime",
                                "ObjectAccessor", "Operations/OperationRuntime",
                                "Player", "WorldSession", "Log"):
                     path = Path(tmp) / f"{header}.h"

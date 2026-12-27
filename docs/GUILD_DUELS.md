@@ -1,55 +1,57 @@
 # Managed guild practice duels
 
-This is a default-off, bounded social activity for actual enrolled members of
-explicitly managed guilds. It requires the optional native bot-duel capability
-contract version 1 in the installed Playerbots module. A missing capability
-fails closed, with an error if the feature is requested.
+This default-off social activity requires the native practice travel and duel
+capability (both contract version 1). Missing capability fails closed.
 
-The director visits one managed guild per configured interval, chooses two
-eligible ungrouped members of similar level who are already within 10 yards of
-each other in the configured outdoor capital-gate area, and claims both through
-the existing operation cache. The actual core creates the flag and handles
-acceptance, countdown, combat, achievements and native completion. No bot is
-summoned, teleported, made hostile, given rewards artificially or assigned a
-human master. The coordinates are approximate gate centres; the native
-duel-area, phase and range checks are authoritative. The feature does not
-guarantee that random world roaming brings a pair to either gate.
+The director visits one managed guild per configured interval and reserves
+one eligible ungrouped persistent bot, with at most two attendees per guild. It assigns an individual outdoor gate
+waiting position. Playerbots uses its existing travel graph, mounts and
+transport to navigate; the director does not summon bots or inject teleports.
+The exact coordinates are approximate. The native adapter rejects positions
+outside the faction's zone, in water, with invalid terrain or without the
+duel-area flag. Unreachable positions time out.
 
-The scheduler admits at most two concurrent pairs by default, one per guild,
-with a ten-minute guild cooldown and two-minute hard duel deadline. It rotates
-through guilds and member candidates. The default level ceiling is 70; the
-maximum permitted level ceiling is 70. The master switch, duel switch and
-operation kill switch all prevent new requests and close active owned duels.
-A duel cannot reserve a dungeon participant; the high-bit local lease namespace
-is disjoint from the persisted dungeon operation IDs.
+After arrival, a bot waits and recovers. Two ready attendees of the same
+faction, including members of different managed guilds, can reserve a free
+ring if their levels differ by at most the configured spread. They travel to
+separate starting positions; the ordinary native challenge is cast only once
+both have arrived and the core's range, phase and area checks pass. Four rings
+per faction are separated by at least 110 yards and eight individually
+reserved waiting positions are spaced 10 yards apart. These waiting positions
+remain reserved during the match to allow an orderly return.
 
-A duel lease is process-local because no native duel, group, instance, AI
-override, or operation-owned object survives logout/restart. The scheduler
-waits for the durable dungeon recovery pass before selecting new activities.
-During operation, it checks both bot identities, exact native flag, guild
-ownership, location and lease. A timeout interrupts only that exact duel
-without manufacturing a victory. If control changes, the now native-owned
-duel is not interrupted or manipulated. All leases are released on completion,
-timeout, control handoff or shutdown. The module never disbands groups as part
-of dueling.
+After native completion or the hard duration limit, attendees return to
+their waiting positions, recover using existing food/drink and natural
+regeneration, then leave the activity for a per-character cooldown.
+The ring is held until both have returned or bounded cleanup expires.
+Travel, waiting, ring approach and recovery all have finite deadlines.
 
-## Operator validation
+Leases share the expedition operation cache, with disjoint high-bit IDs.
+Managed ownership, dedicated account identity, guild membership and lease
+ownership are checked repeatedly. Human control, grouping, combat, death,
+and incompatible activity take precedence; a real-player handoff is never
+interrupted. Timed-out native duels are interrupted only if their exact
+original flag matches and both characters remain dedicated. No rewards,
+gear, health or achievements are generated directly. Process shutdown
+releases leases; native duels are process-local.
 
-- Build the matching Playerbots capability and this director together, then
-  enable the duel settings in the installed module configuration.
-- Look for `autonomy_duel_status` (once per minute) to see whether eligible
-  members are actually reaching either gate.
-- Look for `autonomy_duel` events: request, native end, timeout or control
-  handoff. A native end means the exact flag disappeared, not proof of a
-  specific duel winner.
-- Confirm both factions visibly duel, normal combat stops on timeout, and
-  concurrent dungeon activity, human-run guilds and human-initiated duels
-  are unaffected. Check logs, map tick time and restart recovery.
-- Disable the duel switch to stop scheduling. Existing controlled duel
-  cleanup runs on the next observation; no SQL migration or world restart
-  is required for an ordinary config reload.
+## Configuration and validation
 
-Tests cover deterministic selection and lifecycle decisions, the real
-scheduler against engine-boundary fakes, and missing-capability compilation.
-The combined server build, gate coordinates, native gameplay and live
-performance must still be validated on the realm.
+- Enable the feature only with the matching native capability.
+- Set MaxConcurrent to 8 with SpotsPerFaction=4 and WaitingPerFaction=8 for
+  up to four pairs per faction. Waiting capacity includes returning and
+  actively dueling attendees, so it does not create an unbounded queue.
+- TravelSeconds=900, WaitSeconds=300, RestSeconds=120 and DurationSeconds=180
+  are recommended starting limits. The ring approach has a 120-second limit.
+- Check autonomy_duel_status (one summary per minute) for admissions,
+  requests, invalid points, travel/wait timeouts, and current occupancy.
+- Check autonomy_duel_attendance and autonomy_duel for state transitions.
+  Native completion is not proof of a particular winner.
+- Verify both outdoor gates have reachable positions, multiple visibly
+  separated duels, and returning/recovering characters. The new coordinates,
+  movement, combined compilation and gameplay still require realm validation.
+- Disable the duel switch to drain the activity. A geometry/capacity change
+  while active also drains it; re-enable after the drain. No SQL migration.
+
+The standalone suite checks ring separation, matching and runtime scheduling
+against deterministic core/lease fakes, plus the missing-capability path.

@@ -84,6 +84,11 @@ private:
         duel.CooldownSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.CooldownSeconds", 600);
         duel.MinLevel = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.MinLevel", 15);
         duel.MaxLevel = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.MaxLevel", 70);
+        duel.SpotsPerFaction = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.SpotsPerFaction", 4);
+        duel.WaitingPerFaction = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.WaitingPerFaction", 8);
+        duel.TravelSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.TravelSeconds", 900);
+        duel.WaitSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.WaitSeconds", 300);
+        duel.RestSeconds = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.RestSeconds", 120);
         duel.LevelSpread = sConfigMgr->GetOption<uint32>("PlayerbotAutonomy.Duels.LevelSpread", 5);
         duel.Radius = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.Radius", 160.0f);
         duel.AllianceX = sConfigMgr->GetOption<float>("PlayerbotAutonomy.Duels.AllianceX", -9110.0f);
