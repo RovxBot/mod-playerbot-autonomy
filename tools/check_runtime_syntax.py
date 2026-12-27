@@ -60,6 +60,7 @@ def main() -> int:
                 "src/Guild/RecruitmentDirector.cpp",
                 "src/Guild/GuildStore.cpp",
                 "src/Guild/GuildRuntime.cpp",
+                "src/Social/DuelRuntime.cpp",
                 "src/Persistence/EnrollmentStore.cpp",
                 "src/Persistence/EnrollmentRuntime.cpp",
                 "src/Persistence/EnrollmentTransition.cpp",

@@ -18,10 +18,20 @@ class DuelPolicyTests(unittest.TestCase):
                 subprocess.run(args + [str(ROOT / "tests/DuelPolicyTests.cpp"), "-o", str(binary)],
                                check=True)
                 subprocess.run([str(binary)], check=True)
-                # A missing optional capability must compile and stay inert.
-                subprocess.run(args + ["-I", str(ROOT / "tests/runtime_fakes"), "-c",
-                                       str(ROOT / "src/Social/DuelRuntime.cpp"), "-o",
-                                       str(Path(tmp) / "dormant.o")], check=True)
+                # A missing optional capability must provide linkable, inert entry points.
+                main = Path(tmp) / "dormant-main.cpp"
+                main.write_text(
+                    '#include "Social/DuelRuntime.h"\n'
+                    'int main() {\n'
+                    '    PlayerbotAutonomy::ConfigureDuels(PlayerbotAutonomy::DuelSettings{});\n'
+                    '    PlayerbotAutonomy::UpdateDuels(1000);\n'
+                    '    PlayerbotAutonomy::StopDuels();\n'
+                    '}\n'
+                )
+                subprocess.run(args + ["-I", str(ROOT / "tests/runtime_fakes"),
+                                       str(main), str(ROOT / "src/Social/DuelRuntime.cpp"),
+                                       "-o", str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
                 # Exercise the actual scheduler, with core, guild and lease
                 # adapters replaced by deterministic boundary fakes.
                 for header in ("BotDuel", "Guild", "GuildMgr", "Guild/GuildRuntime",
