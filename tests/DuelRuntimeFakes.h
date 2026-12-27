@@ -21,6 +21,8 @@ struct Player
     float X = -9110, Y = 400, Z = 92;
     bool Trusted = true, Alive = true, World = true, Grouped = false;
     ObjectGuid Flag;
+    uint64_t Lease = 0;
+    bool Arrived = false, Recovered = true;
     explicit Player(uint32_t guid) : Guid(guid), Session{guid + 100} {}
     bool IsInWorld() const { return World; }
     bool IsAlive() const { return Alive; }
@@ -56,8 +58,8 @@ struct Guild
 };
 struct GuildMgr
 {
-    Guild Actual;
-    Guild* GetGuildById(uint32_t id) { return id == 5 ? &Actual : nullptr; }
+    Guild Actual, Other;
+    Guild* GetGuildById(uint32_t id) { return id == 5 ? &Actual : id == 6 ? &Other : nullptr; }
 };
 inline GuildMgr guildMgr;
 inline auto* sGuildMgr = &guildMgr;
@@ -86,7 +88,7 @@ struct EnrollmentCache
 {
     std::map<uint32_t, uint64_t> Leases;
     bool Ready() const { return true; }
-    EnrollmentRecord Get(uint32_t guid) const { return {true, true, EnrollmentState::Persistent, guid + 100, 5}; }
+    EnrollmentRecord Get(uint32_t guid) const { return {true, true, EnrollmentState::Persistent, guid + 100, ObjectAccessor::Players.at(guid)->GuildId}; }
     uint64_t OperationOwner(uint32_t guid) const
     {
         auto it = Leases.find(guid);
@@ -129,7 +131,25 @@ inline OperationRuntime& Operations() { static OperationRuntime o; return o; }
 }
 namespace Playerbots::BotDuel
 {
-inline constexpr unsigned ContractVersion = 1;
+inline constexpr unsigned ContractVersion = 1, PracticeContractVersion = 1;
+struct PracticePoint { uint32_t Map = 0, Zone = 0; float X = 0, Y = 0, Z = 0; };
+inline bool ResolvePracticePoint(Player*, uint32_t map, uint32_t zone, float x, float y, PracticePoint& point)
+{
+    point = {map, zone, x, y, 92};
+    return true;
+}
+inline bool CanAttend(Player* p) { return p && p->Trusted && p->Alive && !p->Grouped && !p->Flag; }
+inline bool SetPracticeGoal(Player* p, uint64_t lease, PracticePoint const&, bool)
+{
+    if (!CanAttend(p) || (p->Lease && p->Lease != lease))
+        return false;
+    p->Lease = lease;
+    p->Arrived = false;
+    return true;
+}
+inline void ClearPracticeGoal(Player* p, uint64_t lease) { if (p && p->Lease == lease) p->Lease = 0; }
+inline bool PracticeArrived(Player* p, uint64_t lease) { return p && p->Lease == lease && p->Arrived; }
+inline bool PracticeRecovered(Player* p) { return p && p->Recovered; }
 inline uint32_t ChallengeCalls = 0, InterruptCalls = 0;
 inline bool Controlled(Player* p) { return p && p->Trusted; }
 inline bool CanChallenge(Player* p) { return Controlled(p) && !p->Flag; }

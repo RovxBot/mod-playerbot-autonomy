@@ -6,53 +6,46 @@ using namespace PlayerbotAutonomy;
 int main()
 {
     DuelSettings s;
-    DuelCandidate a{1, 101, 5, 0, 55, 0, 12, -9110, 400, 92};
-    DuelCandidate b{2, 102, 5, 0, 57, 0, 12, -9112, 403, 92};
-    assert(!SelectDuelPair(s, {a, b}, 0));
+    DuelCandidate a{1, 101, 5, 0, 55}, b{2, 102, 6, 0, 57};
+    assert(!PracticeMatch(s, a, b));
     s.Enabled = true;
-    auto pair = SelectDuelPair(s, {a, b}, 0);
-    assert(pair && pair->first == a.Guid && pair->second == b.Guid);
-    pair = SelectDuelPair(s, {a, b}, 1);
-    assert(pair && pair->first == b.Guid);
-    auto reject = [&](DuelCandidate other) { assert(!SelectDuelPair(s, {a, other}, 0)); };
+    assert(PracticeMatch(s, a, b)); // independent managed guilds, same faction
     auto other = b;
     other.Account = a.Account;
-    reject(other);
-    other = b;
-    other.Guild = a.Guild + 1;
-    reject(other);
+    assert(!PracticeMatch(s, a, other));
     other = b;
     other.Faction = 1;
-    reject(other);
-    other = b;
-    other.Zone = 1519;
-    reject(other);
+    assert(!PracticeMatch(s, a, other));
     other = b;
     other.Level = 71;
-    reject(other);
-    other = b;
+    assert(!PracticeMatch(s, a, other));
     other.Level = 49;
-    reject(other);
-    other = b;
-    other.X += 15;
-    reject(other);
-    other = b;
-    other.Z = std::numeric_limits<float>::quiet_NaN();
-    reject(other);
-    assert(InDuelArea(s, 1, 1, 14, 1380, -4370));
-    assert(!InDuelArea(s, 1, 0, 14, 1380, -4370));
-    assert(!InDuelArea(s, 1, 1, 14, 2000, -4370));
-    assert(!SelectDuelPair(s, std::vector<DuelCandidate>(129, a), 0));
-    assert(EvaluateDuel(true, true, false, false, 5, 10, 120) == DuelDecision::Wait);
-    assert(EvaluateDuel(true, true, false, false, 10, 10, 120) == DuelDecision::RequestTimeout);
-    assert(EvaluateDuel(true, true, true, true, 10, 10, 120) == DuelDecision::Wait);
-    assert(EvaluateDuel(true, true, false, true, 10, 10, 120) == DuelDecision::NativeEnded);
-    assert(EvaluateDuel(false, true, true, true, 10, 10, 120) == DuelDecision::Cancel);
-    assert(EvaluateDuel(true, false, true, true, 10, 10, 120) == DuelDecision::Cancel);
-    assert(EvaluateDuel(true, true, true, true, 120, 10, 120) == DuelDecision::Cancel);
-    s.Radius = 251;
+    assert(!PracticeMatch(s, a, other));
+    for (uint32_t faction = 0; faction < 2; ++faction)
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            auto x = PracticeXY(s, faction, true, i, 0);
+            auto y = PracticeXY(s, faction, true, i, 1);
+            assert(std::hypot(x.first - y.first, x.second - y.second) == 5.0f);
+            for (uint32_t j = i + 1; j < 4; ++j)
+            {
+                auto z = PracticeXY(s, faction, true, j, 0);
+                assert(std::hypot(x.first - z.first, x.second - z.second) >= 100.0f);
+            }
+            assert(InDuelArea(s, faction, faction, faction ? 14 : 12, x.first, x.second));
+        }
+    for (uint32_t i = 0; i < 8; ++i)
+        for (uint32_t j = i + 1; j < 8; ++j)
+        {
+            auto x = PracticeXY(s, 0, false, i);
+            auto y = PracticeXY(s, 0, false, j);
+            assert(std::hypot(x.first - y.first, x.second - y.second) >= 10.0f);
+        }
+    s.MaxConcurrent = 8;
+    assert(s.Valid());
+    s.MaxConcurrent = 9;
     assert(!s.Valid());
-    s.Radius = 160;
-    s.MaxConcurrent = 5;
+    s.MaxConcurrent = 8;
+    s.Radius = 99;
     assert(!s.Valid());
 }
