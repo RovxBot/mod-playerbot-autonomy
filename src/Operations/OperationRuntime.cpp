@@ -67,7 +67,13 @@ void OperationRuntime::Configure(OperationSettings settings)
     Groups().ConfigurePilot(settings.PilotProfile, settings.RealmMaxExpansion);
     Groups().ConfigureInnRendezvous(settings.InnRendezvous);
     Groups().ConfigureCatalog(settings.CatalogDungeons);
+    LOG_INFO("module", "autonomy_dungeon_scheduler requested={} enabled={} real={} catalog={} realm_max_expansion={} "
+                       "refresh_budget={} max_snapshot_age={} decision={}",
+             settings.Enabled, _settings.Enabled, _settings.AssembleGroups, _settings.CatalogDungeons,
+             _settings.RealmMaxExpansion, _settings.RefreshBudget, _settings.Rules.MaxAge, _decision);
     _catalogLogged = false;
+    _nextSchedulerReport = 0;
+    _nextGuildReport.clear();
     _planIn = _refreshIn = 0;
     if (!_settings.Enabled)
     {
@@ -201,6 +207,8 @@ void OperationRuntime::Refresh()
         _guildCursor = it->first;
         auto const& intent = it->second;
         _refreshGuild = intent.Guild;
+        // Do not publish a partially refreshed roster as a complete snapshot.
+        _completeGuilds.erase(_refreshGuild);
         auto view = Guilds().Inspect(intent);
         _refreshSafe = intent.Phase == GuildPhase::Managed && view.Safe;
         if (!_refreshSafe)
@@ -1167,6 +1175,19 @@ void OperationRuntime::Update(uint32 diff)
                 _planningGuild = it->first;
                 auto plan = Plan(it->second.Guild);
                 _decision = plan.Reason;
+                ++_plannerChecks;
+                _eligiblePlans += plan.Complete();
+                if (_now >= _nextGuildReport[plan.Guild])
+                {
+                    _nextGuildReport[plan.Guild] = _now + 60;
+                    std::ostringstream rejected;
+                    for (auto const& reason : plan.Rejections)
+                        rejected << reason.first << '=' << reason.second << ' ';
+                    LOG_INFO("module", "autonomy_dungeon_roster guild={} decision={} considered={} tanks={} healers={} "
+                                       "dps={} map={} complete={} rejections={}",
+                             plan.Guild, plan.Reason, plan.Considered, plan.Tanks, plan.Healers, plan.Dps,
+                             plan.Route.Map, plan.Complete(), rejected.str());
+                }
                 // Progress even if a preferred map denied all selected
                 // members. Diagnostics do not advance the selection cursor.
                 if (plan.CatalogCursor && !plan.Complete() && _now >= _cooldownUntil && !_settings.DryRun)
@@ -1199,7 +1220,10 @@ void OperationRuntime::Update(uint32 diff)
                     op.LeaseUntil = op.Deadline + (op.Execution == ExecutionMode::RealGroup ?
                         60 : _settings.LeaseSeconds - _settings.TimeoutSeconds);
                     if (Validate(op, false) && Runtime().Cache().AcquireOperation(op.Id, ParticipantGuids(op)))
+                    {
+                        ++_proposals;
                         Save(std::move(op), nullptr);
+                    }
                     else
                     {
                         ++_conflicts;
@@ -1220,6 +1244,15 @@ void OperationRuntime::Update(uint32 diff)
         }
         else
             _refreshIn -= diff;
+    }
+    if (_settings.Enabled && _now >= _nextSchedulerReport)
+    {
+        _nextSchedulerReport = _now + 60;
+        LOG_INFO("module", "autonomy_dungeon_scheduler recovered={} guild_ready={} snapshots={} complete_guilds={} "
+                           "checks={} eligible_plans={} proposals={} active={} pending={} cooldown_s={} decision={}",
+                 _recovered, Guilds().Ready(), _roster.size(), _completeGuilds.size(), _plannerChecks,
+                 _eligiblePlans, _proposals, _operations.size(), bool(_pending),
+                 _cooldownUntil > _now ? _cooldownUntil - _now : 0, _decision);
     }
     ++_ticks;
     _lastTickUs =
