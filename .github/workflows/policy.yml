@@ -93,6 +93,11 @@ jobs:
             src/Operations/RosterPlanner.cpp src/Operations/OperationCoordinator.cpp \
             -o /tmp/autonomy-core-group-tests
           /tmp/autonomy-core-group-tests
+          c++ -std="$CXX_STANDARD" -O2 -pthread -Wall -Wextra -Werror -pedantic -DAUTONOMY_TEST_LEGACY_SPAWNS -Itests/group_fakes -I_deps/dungeon-clear/src -Isrc \
+            tests/CoreGroupPortTests.cpp src/Operations/CoreGroupPort.cpp \
+            src/Operations/RosterPlanner.cpp src/Operations/OperationCoordinator.cpp \
+            -o /tmp/autonomy-core-group-legacy-spawn-tests
+          /tmp/autonomy-core-group-legacy-spawn-tests
           c++ -std="$CXX_STANDARD" -O2 -pthread -Wall -Wextra -Werror -pedantic -Itests/group_fakes -Isrc \
             tests/CoreGroupPortTests.cpp src/Operations/CoreGroupPort.cpp \
             src/Operations/RosterPlanner.cpp src/Operations/OperationCoordinator.cpp \

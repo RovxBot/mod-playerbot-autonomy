@@ -425,8 +425,11 @@ inline constexpr uint32 UNIT_NPC_FLAG_INNKEEPER = 128;
 struct CreatureTemplate { uint32 faction = 0, npcflag = UNIT_NPC_FLAG_INNKEEPER; };
 struct CreatureData
 {
-    uint32 spawnId = 0, mapid = 1, id = 1, id2 = 0, id3 = 0, poolId = 0, spawnGroupId = 0,
+    uint32 spawnId = 0, mapid = 1, id = 1, poolId = 0, spawnGroupId = 0,
            spawnMask = 1, movementType = 0, npcflag = 0, phaseMask = 1;
+#ifdef AUTONOMY_TEST_LEGACY_SPAWNS
+    uint32 id2 = 0, id3 = 0;
+#endif
     bool dbData = true;
     float posX = 0, posY = 0, posZ = 0, orientation = 0;
 };
@@ -439,6 +442,10 @@ struct FakeObjectMgr
 {
     std::map<uint32, CreatureData> Creatures;
     std::map<uint32, CreatureTemplate> Templates;
+#ifndef AUTONOMY_TEST_LEGACY_SPAWNS
+    std::set<uint32> RollingSpawns;
+    bool RollsSpawnEntry(CreatureData const*, uint32 spawn) const { return RollingSpawns.count(spawn) != 0; }
+#endif
     struct Grid { std::set<uint32> creatures; } Active;
     auto const& GetAllCreatureData() const { return Creatures; }
     CreatureData const* GetCreatureData(uint32 spawn) const

@@ -481,6 +481,15 @@ int main()
     Objects.Active.creatures.erase(6);
     inn(7, 1, 20);        // pooled
     Objects.Creatures[7].poolId = 1;
+    inn(8, 1, 30);        // alternate entry / weighted spawn
+    inn(9, 1, 40);        // second alternate entry
+#ifdef AUTONOMY_TEST_LEGACY_SPAWNS
+    Objects.Creatures[8].id2 = 2;
+    Objects.Creatures[9].id3 = 2;
+#else
+    Objects.RollingSpawns.insert(8);
+    Objects.RollingSpawns.insert(9);
+#endif
     auto scattered = [&]()
     {
         auto op = Setup();
