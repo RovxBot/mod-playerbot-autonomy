@@ -7,6 +7,7 @@
 #include "GuildScript.h"
 #include "Log.h"
 #include "Persistence/EnrollmentRuntime.h"
+#include "Player.h"
 #include "PlayerScript.h"
 #include "RBAC.h"
 #include "WorldScript.h"
