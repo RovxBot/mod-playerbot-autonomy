@@ -94,6 +94,21 @@ bool Outdoor(uint32 map, uint32 expansion)
     auto const* entry = sMapStore.LookupEntry(map);
     return entry && entry->IsContinent() && !entry->Instanceable() && entry->Expansion() <= expansion;
 }
+// Newer cores keep spawn-entry rolls in ObjectMgr; older ones expose
+// alternate creature template IDs directly in CreatureData.
+template<class Manager, class Data>
+auto HasAlternateInnEntry(Manager const& manager, Data const& data, int)
+    -> decltype(manager.RollsSpawnEntry(&data, data.spawnId))
+{
+    return manager.RollsSpawnEntry(&data, data.spawnId);
+}
+
+template<class Manager, class Data>
+bool HasAlternateInnEntry(Manager const&, Data const& data, long)
+{
+    return data.id2 || data.id3;
+}
+
 bool FriendlyInn(Player* p, CreatureData const& data, CreatureTemplate const& creature)
 {
     auto const* inn = sFactionTemplateStore.LookupEntry(creature.faction);
@@ -774,7 +789,7 @@ private:
     // inactive-event and ambiguous alternate-template spawns.
     CreatureTemplate const* InnTemplate(CreatureData const& data, bool requireActive = true) const
     {
-        if (!data.dbData || data.poolId || data.spawnGroupId || data.id2 || data.id3 ||
+        if (!data.dbData || data.poolId || data.spawnGroupId || HasAlternateInnEntry(*sObjectMgr, data, 0) ||
             data.movementType || !(data.spawnMask & 1) || !Outdoor(data.mapid, _realmExpansion) ||
             !MapMgr::IsValidMapCoord(data.mapid, data.posX, data.posY, data.posZ, data.orientation))
             return nullptr;
