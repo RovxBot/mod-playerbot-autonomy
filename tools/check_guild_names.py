@@ -47,13 +47,19 @@ def main():
         (tmp/'World.h').write_text('''#pragma once
 #include "SharedDefines.h"
 '''+realm_zones+'''
-enum { CONFIG_MIN_CHARTER_NAME, CONFIG_STRICT_CHARTER_NAMES, CONFIG_REALM_ZONE };
+enum ServerConfigs : uint32;
 struct World {
  uint32 Minimum=2, Strict=0, Zone=REALM_ZONE_UNITED_STATES;
- uint32 getIntConfig(int key) const { return key==CONFIG_MIN_CHARTER_NAME ? Minimum : key==CONFIG_STRICT_CHARTER_NAMES ? Strict : Zone; }
+ uint32 getIntConfig(ServerConfigs key) const;
 };
 inline World NameWorld;
 #define sWorld (&NameWorld)
+''')
+        # Model the core's separate configuration enum header. World.h must
+        # not provide these constants implicitly; production must include it.
+        (tmp/'WorldConfig.h').write_text('''#pragma once
+#include "Define.h"
+enum ServerConfigs : uint32 { CONFIG_MIN_CHARTER_NAME, CONFIG_STRICT_CHARTER_NAMES, CONFIG_REALM_ZONE };
 ''')
         (tmp/'ObjectMgr.h').write_text('''#pragma once
 #include <string>
@@ -76,8 +82,13 @@ inline ObjectMgr NameObjectMgr;
 #include <utf8.h>
 #include "ObjectMgr.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "Util.h"
 #include "Guild/GuildNamePool.h"
+
+uint32 World::getIntConfig(ServerConfigs key) const {
+ return key==CONFIG_MIN_CHARTER_NAME ? Minimum : key==CONFIG_STRICT_CHARTER_NAMES ? Strict : Zone;
+}
 '''
         source += language+'\n'
         for signature in ('static LanguageType GetRealmLanguageType(bool create)',

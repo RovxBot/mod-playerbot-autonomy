@@ -5,6 +5,7 @@
 #include "ObjectMgr.h"
 #include "Util.h"
 #include "World.h"
+#include "WorldConfig.h"
 namespace PlayerbotAutonomy
 {
 std::string CoreGuildNameRejection(std::string const& name)
